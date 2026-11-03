@@ -101,7 +101,21 @@
   <select id="savedReports">
     <option value="">加载中…</option>
   </select>
+  <button id="btnManage" type="button">管理报告</button>
   <span class="hint">选择历史分析报告，直接在下方查看</span>
+</div>
+
+<div class="bar" id="managePanel" style="display:none">
+  <div style="width:100%;max-height:360px;overflow:auto;border:1px solid #dbe3f0;border-radius:8px;padding:8px;background:#fff">
+    <div style="display:flex;gap:8px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid #eef1f5;position:sticky;top:0;background:#fff">
+      <button id="btnCheckAll" type="button">全选</button>
+      <button id="btnCheckNone" type="button">清空</button>
+      <button id="btnDeleteSel" type="button" style="background:#e53935;color:#fff;border-color:#e53935">删除选中</button>
+      <button id="btnCloseManage" type="button" style="margin-left:auto">关闭</button>
+      <span id="manageHint" class="hint" style="margin:0"></span>
+    </div>
+    <div id="manageList"></div>
+  </div>
 </div>
 
 <div class="bar">
@@ -184,6 +198,100 @@
     if (!fname) return;
     showReport('/analyzer/report/' + encodeURIComponent(fname), parseFnameMeta(fname));
   });
+
+  // ---------- 报告管理（批量勾选删除）----------
+  var managePanel = document.getElementById('managePanel');
+  var manageList = document.getElementById('manageList');
+  var btnManage = document.getElementById('btnManage');
+  var btnCloseManage = document.getElementById('btnCloseManage');
+  var btnCheckAll = document.getElementById('btnCheckAll');
+  var btnCheckNone = document.getElementById('btnCheckNone');
+  var btnDeleteSel = document.getElementById('btnDeleteSel');
+  var manageHint = document.getElementById('manageHint');
+  var _cachedReports = [];   // 管理面板刷新时暂存
+
+  function openManage() {
+    managePanel.style.display = 'block';
+    refreshManageList();
+  }
+  function closeManage() {
+    managePanel.style.display = 'none';
+  }
+  btnManage.addEventListener('click', function () {
+    if (managePanel.style.display === 'none') openManage(); else closeManage();
+  });
+  btnCloseManage.addEventListener('click', closeManage);
+
+  function refreshManageList() {
+    fetch('/api/stock_analyzer/reports').then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (!d.ok) { manageList.innerHTML = '<div class="hint">加载失败</div>'; return; }
+      renderManageList(d.reports || []);
+    }).catch(function () {
+      manageList.innerHTML = '<div class="hint">加载失败</div>';
+    });
+  }
+
+  function renderManageList(reports) {
+    _cachedReports = reports;
+    if (!reports.length) {
+      manageList.innerHTML = '<div class="hint" style="padding:12px;text-align:center">暂无已保存报告</div>';
+      manageHint.textContent = '';
+      return;
+    }
+    var rows = reports.map(function (r) {
+      var label = r.name + (r.code ? '（' + r.code + '）' : '') + (r.date ? ' - ' + r.date : '');
+      var ts = r.mtime ? new Date(r.mtime * 1000).toLocaleString() : '';
+      return '<label style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid #f0f2f6;cursor:pointer">' +
+        '<input type="checkbox" class="rp-check" value="' + r.fname + '">' +
+        '<span style="flex:1">' + label + '</span>' +
+        '<a href="' + r.url + '" target="_blank" rel="noopener" style="font-size:12px">查看</a>' +
+        '<span class="hint" style="margin:0">' + ts + '</span>' +
+        '</label>';
+    }).join('');
+    manageList.innerHTML = rows;
+    manageHint.textContent = '共 ' + reports.length + ' 条';
+  }
+
+  btnCheckAll.addEventListener('click', function () {
+    manageList.querySelectorAll('input.rp-check').forEach(function (cb) { cb.checked = true; });
+  });
+  btnCheckNone.addEventListener('click', function () {
+    manageList.querySelectorAll('input.rp-check').forEach(function (cb) { cb.checked = false; });
+  });
+  btnDeleteSel.addEventListener('click', function () {
+    var fnames = [];
+    manageList.querySelectorAll('input.rp-check:checked').forEach(function (cb) { fnames.push(cb.value); });
+    if (!fnames.length) { manageHint.textContent = '请先勾选要删除的报告'; return; }
+    if (!confirm('确定要删除选中的 ' + fnames.length + ' 个分析报告吗？此操作不可恢复')) return;
+    btnDeleteSel.disabled = true;
+    btnDeleteSel.textContent = '删除中…';
+    fetch('/api/stock_analyzer/reports', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fnames: fnames })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      btnDeleteSel.disabled = false;
+      btnDeleteSel.textContent = '删除选中';
+      if (!d.ok) { manageHint.textContent = '删除失败：' + (d.error || '未知错误'); return; }
+      var msg = '已删除 ' + d.deleted.length + ' 个';
+      if (d.failed.length) msg += '，失败 ' + d.failed.length + ' 个';
+      if (d.skipped.length) msg += '，跳过 ' + d.skipped.length + ' 个';
+      manageHint.textContent = msg;
+      loadSavedReports();      // 刷新下拉框
+      refreshManageList();     // 刷新管理列表
+      // 若当前展示的报告刚被删，清空 iframe
+      if (_curReport) {
+        var curFname = savedSel.value;
+        if (!curFname) { frame.src = ''; placeholder.style.display = 'block'; frame.style.display = 'none'; openLink.style.display = 'none'; btnPdf.style.display = 'none'; _curReport = null; }
+      }
+    }).catch(function () {
+      btnDeleteSel.disabled = false;
+      btnDeleteSel.textContent = '删除选中';
+      manageHint.textContent = '删除请求失败，请稍后重试';
+    });
+  });
+
 
   // 提交单个分析请求：成功 resolve {candidates:bool, d}；失败 reject Error
   function submitAnalyze(code) {

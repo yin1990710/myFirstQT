@@ -486,6 +486,41 @@ def api_stock_analyzer_reports():
     return jsonify({'ok': True, 'reports': items})
 
 
+@app.route('/api/stock_analyzer/reports', methods=['DELETE'])
+def api_stock_analyzer_reports_delete():
+    """批量删除已保存的分析报告。请求体 {fnames: [...]}，fname 仅允许 .html 文件，
+    且必须落在 ANALYZER_DIR 目录下（防止路径穿越）。"""
+    data = request.get_json(force=True, silent=True) or {}
+    fnames = data.get('fnames') or data.get('fname') or []
+    if isinstance(fnames, str):
+        fnames = [fnames]
+    if not fnames:
+        return jsonify({'ok': False, 'error': '未指定要删除的报告'}), 400
+
+    deleted, skipped, failed = [], [], []
+    for raw in fnames:
+        fname = os.path.basename(str(raw))  # 去路径，防穿越
+        if not fname.endswith('.html'):
+            skipped.append(fname); continue
+        fpath = os.path.join(ANALYZER_DIR, fname)
+        if not os.path.realpath(fpath).startswith(os.path.realpath(ANALYZER_DIR)):
+            skipped.append(fname); continue   # 二次校验防穿越
+        if not os.path.exists(fpath):
+            skipped.append(fname); continue
+        try:
+            os.remove(fpath)
+            deleted.append(fname)
+        except OSError as e:
+            failed.append({'fname': fname, 'error': str(e)[:120]})
+
+    return jsonify({
+        'ok': True,
+        'deleted': deleted,
+        'skipped': skipped,
+        'failed': failed,
+    })
+
+
 # ---------------- 智能分析异步任务管理 ----------------
 # 报告生成耗时较长（最长约 10 分钟），放入后台线程队列执行，
 # 接口立即返回 task_id，前端轮询状态；用户切换页面不会中断分析。
