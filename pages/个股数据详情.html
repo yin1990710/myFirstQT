@@ -642,28 +642,40 @@ function addToMyStocks() {
 addPoolBtn.addEventListener('click', addToMyStocks);
 exportBtn.addEventListener('click', exportCsv);
 
-// ---------- 初始化：渲染表头并自动查询 ----------
-// 优先级：URL 参数（来自行业热度等页面跳转）> 固定查询条件 > 默认最新交易日
+// ---------- 初始化：渲染表头、填充最新交易日、自动查询 ----------
+// 优先级：URL 参数（来自行业热度等页面跳转）> 固定查询条件 > 最新交易日接口
 (function(){
   const p = new URLSearchParams(location.search);
   const uCode = p.get('code');
   const uDate = p.get('date');
-  if (uCode || uDate) {
-    // URL 带参跳转（如从行业热度页点击股票），优先使用 URL 参数，不加载固定条件
-    if (uCode) codeInput.value = uCode;
-    if (uDate) dateInput.value = uDate;
-  } else {
-    // 无 URL 参数时，尝试恢复固定查询条件
+  // 先渲染表头，随后异步填充日期并查询
+  renderHead();
+  const init = async () => {
+    // 1) 优先 URL 参数
+    if (uCode || uDate) {
+      if (uCode) codeInput.value = uCode;
+      if (uDate) dateInput.value = uDate;
+      doQuery();
+      return;
+    }
+    // 2) 恢复固定查询条件
     const fixed = loadFixedConditions();
     if (fixed) {
       applyQueryConditions(fixed);
       setFixedUI(true);
       msgEl.textContent = '已恢复固定查询条件';
+      doQuery();
+      return;
     }
-  }
+    // 3) 前端主动填最新交易日（页面打开时即有值，不等 doQuery 回填）
+    try {
+      const d = await fetch('/api/latest_trade_date').then(r => r.json());
+      if (d.latest_date) dateInput.value = toISO(d.latest_date);
+    } catch (e) { /* 接口失败则留空，后端仍会在 doQuery 里回填 */ }
+    doQuery();
+  };
+  init();
 })();
-renderHead();
-doQuery();
 </script>
 </body>
 </html>
