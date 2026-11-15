@@ -16,7 +16,7 @@
   【B 资金面 】B1 换手率中位数 / B2 成交额÷总市值 / B3 全市场成交额 /
               B4 融资余额 / B5 融资÷流通市值 / B6 融券余额 / B7 融券÷流通市值
   【C 估值  】C1 上证主板PE / C2 深证主板PE(自算) / C3 创业板PE(自算) / C4 科创板PE
-  补充统计：4类核心宽基ETF（上证50/沪深300/中证500/科创50）单只成交额≥10亿按类加总
+  补充统计：5类核心宽基ETF（上证50/沪深300/中证500/科创50/创业板）单只成交额≥10亿按类加总
 
 用法：
   .venv/bin/python report_market_overview_metricx.py
@@ -55,12 +55,13 @@ INDEX_OVERVIEW_CODES = [
     ('000985.CSI', '中证全指'),
 ]
 
-# 4类核心宽基ETF（按 etf_basic_t.index_code 跟踪指数精确匹配，排除策略/增强指数）
+# 5类核心宽基ETF（按 etf_basic_t.index_code 跟踪指数精确匹配，排除策略/增强指数）
 ETF_INDEX_CATEGORIES = [
     ('000016.SH', '上证50ETF'),
     ('000300.SH', '沪深300ETF'),
     ('000905.SH', '中证500ETF'),
     ('000688.SH', '科创50ETF'),
+    ('399006.SZ', '创业板ETF'),
 ]
 ETF_MIN_AMOUNT_YI = 10.0   # 单只ETF当日成交额下限（亿元）
 
@@ -279,7 +280,7 @@ def compute_index_overview(rows: list) -> list:
 
 
 def collect_etf_amounts(conn, trade_date: str) -> dict:
-    """采集层：统计4类核心宽基ETF当日成交额（单只≥10亿，按类加总，单位亿元）。
+    """采集层：统计5类核心宽基ETF当日成交额（单只≥10亿，按类加总，单位亿元）。
 
     etf_daily_t.amount 单位千元（QIAN=100000 → 亿元）；
     分类依据 etf_basic_t.index_code 精确匹配跟踪指数。

@@ -1129,7 +1129,7 @@ def api_market_overview_index_kline():
 
 
 # 核心宽基ETF类别（与 report_market_overview_metricx.ETF_INDEX_CATEGORIES 一致）
-_ETF_TREND_CATEGORIES = {'000016.SH', '000300.SH', '000905.SH', '000688.SH'}
+_ETF_TREND_CATEGORIES = {'000016.SH', '000300.SH', '000905.SH', '000688.SH', '399006.SZ'}
 _ETF_MIN_AMOUNT_QIAN = 10.0 * 100000   # 单只ETF当日成交额下限：10亿元 → 千元
 
 
@@ -1138,7 +1138,7 @@ def api_market_overview_etf_trend():
     """返回指定核心宽基ETF类别近 N 个交易日（默认30）的合计成交额走势（亿元，升序）。
 
     口径与核心宽基ETF当日成交额列表一致：单只ETF成交额≥10亿才计入，按跟踪指数分组加总。
-    index_code 仅限 4 类核心宽基（上证50/沪深300/中证500/科创50）。
+    index_code 仅限 5 类核心宽基（上证50/沪深300/中证500/科创50/创业板）。
     """
     index_code = (request.args.get('index_code') or '').strip()
     days = (request.args.get('days') or '30').strip()
