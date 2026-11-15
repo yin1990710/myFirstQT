@@ -29,7 +29,7 @@ from stock_analyzer_v2.analyzer import analyze
 
 
 # ---------- 策略参数 ----------
-MIN_TOTAL_MV_WAN = 500_000   # 最新交易日总市值下限（万元）= 50亿
+MIN_TOTAL_MV_WAN = 1_000_000  # 最新交易日总市值下限（万元）= 100亿
 MIN_AMOUNT_QIAN = 500_000    # 最新交易日成交额下限（千元）= 5亿（前置过滤）
 MIN_SHORT_STRENGTH = 60.0    # 最新交易日短线强弱得分下限（无得分不通过，前置过滤）
 MIN_SCORE = 1.0              # 智能分析综合评分下限（>=1 为中性偏多/偏强）

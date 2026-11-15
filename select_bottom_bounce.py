@@ -34,7 +34,8 @@ pro = ts.pro_api('228556619d635e28811329f4ecf6c70ae9ab57cc7a4e4d9b3b540ff3')
 
 # ---------- 策略常量 ----------
 MIN_BARS = 200               # 有效交易日下限（近200个交易日）
-MIN_TOTAL_MV_WAN = 500_000   # 最新日总市值下限（万元）= 50亿
+MIN_TOTAL_MV_WAN = 1_000_000 # 最新日总市值下限（万元）= 100亿
+MIN_AMOUNT_YI = 5.0          # 最新日成交额下限（亿元，amount单位千元）
 RANGE_MAX_RATIO = 0.50       # 近200日 最低收盘/最高收盘 上限
 RECENT_DAYS = 30             # 最低收盘价须出现在最近N个交易日内
 MA30_SLOPE_DAYS = 10         # ma30斜率观察期：T日 vs T-N日
@@ -83,6 +84,7 @@ def read_stock_data(start_date, end_date):
             d.ts_code,
             d.trade_date,
             d.close,
+            d.amount,
             d.short_strength_score,
             b.total_mv
         FROM stock_daily_t d
@@ -180,10 +182,17 @@ def _filter_short_strength(records):
     return s is not None and s > MIN_SHORT_STRENGTH
 
 
+def _filter_min_amount(records):
+    """最新一个交易日成交额 > 5亿（amount 单位千元，×1000 为元）。"""
+    amt = records[-1].get('amount')
+    return amt is not None and amt > 0 and amt * 1000 > MIN_AMOUNT_YI * 1e8
+
+
 # 过滤条件注册表：每个条件为 (淘汰原因名称, 函数)；函数入参为该股票记录（按日期升序、已剔除close<=0脏数据），返回 True=通过
 STOCK_FILTERS = [
     (f'有效交易日不足{MIN_BARS}日', _filter_enough_bars),
     (f'最新日总市值<{MIN_TOTAL_MV_WAN/10000:.0f}亿', _filter_total_mv),
+    (f'最新日成交额<={MIN_AMOUNT_YI:g}亿', _filter_min_amount),
     (f'近{MIN_BARS}日最低/最高收盘>={RANGE_MAX_RATIO*100:.0f}%', _filter_200d_range),
     (f'最低收盘价不在近{RECENT_DAYS}个交易日内', _filter_min_in_recent),
     (f'T日与T-{MA30_SLOPE_DAYS}日ma30连线斜率<=0', _filter_ma30_slope),

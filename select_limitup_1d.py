@@ -32,6 +32,7 @@ pro = ts.pro_api('228556619d635e28811329f4ecf6c70ae9ab57cc7a4e4d9b3b540ff3')
 # ---------- 策略参数 ----------
 LOOKBACK_DAYS = 10              # 数据读取窗口（最近交易日数）
 MIN_MARKET_CAP_WAN = 1_000_000  # A日总市值下限（万元）= 100亿
+MIN_AMOUNT_YI = 5.0             # 最新日成交额下限（亿元，amount单位千元）
 SURGE_PCT = 9.5                 # B日单日涨幅阈值（%）
 MIN_GAP_DAYS = 3                # B日距A日最少交易日数（不含B日）
 PULLBACK_ABS_PCT = 5.0          # B日次日~A日单日涨跌幅绝对值上限（%）
@@ -71,9 +72,14 @@ def get_last_n_trade_dates(target_date, n):
 def build_context(ts_code, stock_name, records, target_date):
     """计算单只股票的放量涨停回调特征上下文。records 已按日期升序、剔除 close<=0 脏数据。"""
     latest_mv = 0.0
+    latest_amount = 0.0
     for r in reversed(records):
         if r['total_mv'] > 0:
             latest_mv = r['total_mv']
+            break
+    for r in reversed(records):
+        if r['amount'] > 0:
+            latest_amount = r['amount']
             break
 
     is_target = bool(records) and records[-1]['trade_date'] == target_date
@@ -127,6 +133,7 @@ def build_context(ts_code, stock_name, records, target_date):
         'bars': len(records),
         'is_target': is_target,
         'latest_mv': latest_mv,
+        'latest_amount': latest_amount,
         'a_pct': window[-1]['pct_chg'] if window else None,
         'b_date': b_date,
         'b_pct': b_pct,
@@ -146,6 +153,12 @@ def _filter_target_date_and_bars(ctx):
 def _filter_min_market_cap(ctx):
     """A日总市值 >= 100亿。"""
     return ctx['latest_mv'] >= MIN_MARKET_CAP_WAN
+
+
+def _filter_min_amount(ctx):
+    """A日成交额 > 5亿（amount 单位千元，×1000 为元）。"""
+    amt = ctx.get('latest_amount')
+    return amt is not None and amt > 0 and amt * 1000 > MIN_AMOUNT_YI * 1e8
 
 
 def _filter_surge_pullback(ctx):
@@ -180,6 +193,7 @@ def _filter_short_strength(ctx):
 STOCK_FILTERS = [
     (f'非A日行情或有效交易日不足{LOOKBACK_DAYS}日', _filter_target_date_and_bars),
     (f'A日总市值<{MIN_MARKET_CAP_WAN/10000:.0f}亿', _filter_min_market_cap),
+    (f'A日成交额<={MIN_AMOUNT_YI:g}亿', _filter_min_amount),
     (f'无涨幅>{SURGE_PCT:g}%且距A日>={MIN_GAP_DAYS}日、随后回调<{PULLBACK_ABS_PCT:g}%的B日', _filter_surge_pullback),
     (f'近{RECENT_MA_DAYS}日存在ma5<=ma30', _filter_ma5_above_ma30),
     (f'近{LOOKBACK_DAYS}日阳线<{MIN_YANG_DAYS}根', _filter_yang_count),
@@ -214,6 +228,7 @@ def read_stock_data(start_date, end_date):
             d.close,
             d.pre_close,
             d.vol,
+            d.amount,
             d.ma5,
             d.ma30,
             d.short_strength_score,
@@ -261,6 +276,7 @@ def analyze_stocks(data, target_date):
             'close':      float(record['close'] or 0),
             'pre_close':  float(record['pre_close'] or 0),
             'vol':        (float(record['vol']) if record['vol'] is not None else 0.0),
+            'amount':     (float(record['amount']) if record['amount'] is not None else 0.0),
             'ma5':        (float(record['ma5']) if record['ma5'] is not None else 0.0),
             'ma30':       (float(record['ma30']) if record['ma30'] is not None else 0.0),
             'short_strength_score': (float(record['short_strength_score'])

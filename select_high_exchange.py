@@ -62,7 +62,8 @@ SURGE_WINDOW = 5                # T-4~T 日窗口（放量涨幅判定 + 平均�
 BASE_WINDOW = LOOKBACK_DAYS - SURGE_WINDOW  # T-19~T-5 日窗口（基准平均成交额）
 SURGE_PCT = 8.0                 # T-4~T 日单日涨幅阈值（%）
 VOL_MULTIPLE = 2.0              # 放量倍数：当日成交额 >= VOL_MULTIPLE × 基准平均成交额
-MIN_MARKET_CAP_WAN = 800_000    # T日总市值下限（万元）= 80亿
+MIN_MARKET_CAP_WAN = 1_000_000  # T日总市值下限（万元）= 100亿
+MIN_AMOUNT_YI = 5.0             # T日成交额下限（亿元，amount单位千元）
 RECENT_MA_DAYS = 3              # 最近需满足 ma5 > ma30 的交易日数
 MIN_SHORT_STRENGTH = 60.0       # 最新日短线强弱得分 > 60（无得分视为不通过）
 
@@ -129,11 +130,18 @@ def build_context(ts_code, records):
                      if r['turnover_rate_f'] is not None]
     avg_turnover = (sum(turnover_vals) / len(turnover_vals)) if turnover_vals else None
 
+    latest_amount = 0.0
+    for r in reversed(records):
+        if r['amount'] and r['amount'] > 0:
+            latest_amount = r['amount']
+            break
+
     return {
         'ts_code': ts_code,
         'records': records,
         'bars': len(records),
         'latest_mv': latest_mv,
+        'latest_amount': latest_amount,
         'threshold': threshold,
         'avg_base_amount': avg_base_amount,
         'surge_hit': surge_hit,
@@ -150,8 +158,14 @@ def _filter_a_share(ctx):
 
 
 def _filter_min_market_cap(ctx):
-    """T日总市值 >= 80亿。"""
+    """T日总市值 >= 100亿。"""
     return ctx['latest_mv'] >= MIN_MARKET_CAP_WAN
+
+
+def _filter_min_amount(ctx):
+    """T日成交额 > 5亿（amount 单位千元，×1000 为元）。"""
+    amt = ctx.get('latest_amount')
+    return amt is not None and amt > 0 and amt * 1000 > MIN_AMOUNT_YI * 1e8
 
 
 def _filter_enough_bars(ctx):
@@ -189,6 +203,7 @@ def _filter_short_strength(ctx):
 STOCK_FILTERS = [
     ('非沪深A股', _filter_a_share),
     (f'最新日总市值<{MIN_MARKET_CAP_WAN/10000:.0f}亿', _filter_min_market_cap),
+    (f'最新日成交额<={MIN_AMOUNT_YI:g}亿', _filter_min_amount),
     (f'有效交易日不足{LOOKBACK_DAYS}日', _filter_enough_bars),
     (f'近{SURGE_WINDOW}日无单日涨幅>{SURGE_PCT:g}%且成交额>={VOL_MULTIPLE:g}倍', _filter_surge_with_volume),
     (f'近{SURGE_WINDOW}日平均换手率未达分档阈值', _filter_avg_turnover),

@@ -57,8 +57,11 @@ def get_stock_data(conn) -> pd.DataFrame:
                 d.vol,
                 d.amount,
                 d.short_strength_score,
+                b.total_mv,
                 i.stock_name
             FROM stock_daily_t d
+            LEFT JOIN stock_daily_basic_info_t b
+                   ON d.ts_code = b.ts_code AND d.trade_date = b.trade_date
             LEFT JOIN stock_info_t i ON d.ts_code = i.ts_code COLLATE utf8mb4_unicode_ci
             WHERE d.trade_date >= %s
             ORDER BY d.ts_code, d.trade_date
@@ -82,6 +85,7 @@ def get_stock_data(conn) -> pd.DataFrame:
 NEWHIGH_WINDOW = 120          # 区间窗口（最近120个交易日）
 MAX_AMPLITUDE = 30.0          # 前119日收盘区间振幅上限（%）
 MIN_GAIN = 5.0                # 最新日涨幅下限（%）
+MIN_TOTAL_MV_WAN = 1_000_000  # 最新日总市值下限（万元）= 100亿
 MIN_AMOUNT_YI = 5.0           # 最新日成交额下限（亿元）；amount单位千元，amount×1000为元
 MIN_SHORT_STRENGTH = 70.0      # 最新日短线强弱得分>70
 
@@ -95,6 +99,13 @@ def build_context(group):
     latest = group.iloc[-1]
     previous = group.iloc[:-1]
 
+    latest_mv = None
+    for _, r in reversed(list(group.iterrows())):
+        mv = r.get('total_mv')
+        if mv is not None and mv > 0:
+            latest_mv = float(mv)
+            break
+
     max_close_119 = previous['close'].max()
     min_close_119 = previous['close'].min()
     prev_close = group.iloc[-2]['close']
@@ -105,8 +116,10 @@ def build_context(group):
 
     return {
         'bars': len(group),
+        'ts_code': group.iloc[0]['ts_code'],
         'latest_close': latest['close'],
         'latest_amount': latest['amount'],
+        'latest_mv': latest_mv,
         'max_close_119': max_close_119,
         'min_close_119': min_close_119,
         'amplitude': amplitude,
@@ -148,6 +161,12 @@ def _filter_amount(ctx):
     return ctx['latest_amount'] * 1000 > MIN_AMOUNT_YI * 1e8
 
 
+def _filter_min_market_cap(ctx):
+    """最新日总市值 >= 100亿（万元口径）。"""
+    mv = ctx.get('latest_mv')
+    return mv is not None and mv >= MIN_TOTAL_MV_WAN
+
+
 def _filter_short_strength(ctx):
     """最新一个交易日短线强弱得分 > MIN_SHORT_STRENGTH（无得分视为不通过）。"""
     s = ctx.get('short_strength_score')
@@ -156,6 +175,7 @@ def _filter_short_strength(ctx):
 
 # 过滤条件注册表：每个条件为 (淘汰原因名称, 函数)；函数入参为单只股票的特征上下文 ctx，返回 True=通过
 STOCK_FILTERS = [
+    (f'最新日总市值<{MIN_TOTAL_MV_WAN/10000:.0f}亿', _filter_min_market_cap),
     (f'有效交易日不足{NEWHIGH_WINDOW}日', _filter_enough_bars),
     ('前119日收盘价存在0值', _filter_close_nonzero),
     (f'区间振幅>{MAX_AMPLITUDE:g}%', _filter_amplitude),

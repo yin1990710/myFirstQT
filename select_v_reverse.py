@@ -67,6 +67,7 @@ VOL_Z_THRESHOLD = 3.0      # 量能 z-score 阈值
 
 # 基础门槛
 MIN_MARKET_CAP_WAN = 1_000_000  # 总市值下限（万元）= 100亿
+MIN_AMOUNT_YI = 5.0             # 最新日成交额下限（亿元，amount单位千元）
 MIN_SHORT_STRENGTH = 60.0       # 最新日短线强弱得分 > 60
 TOP_N = 50
 
@@ -194,10 +195,16 @@ def build_context(code, records):
     """计算单只股票的 V 形反转特征上下文。"""
     latest = records[-1]
     feat = compute_features(records)
+    latest_amount = None
+    for r in reversed(records):
+        if r.get('amount') and r['amount'] > 0:
+            latest_amount = r['amount']
+            break
     return {
         'ts_code': code,
         'bars': len(records),
         'total_mv': latest.get('total_mv'),
+        'latest_amount': latest_amount,
         'short_strength_score': (float(latest.get('short_strength_score'))
                                  if latest.get('short_strength_score') is not None else None),
         'close': latest.get('close'),
@@ -216,6 +223,12 @@ def _filter_min_market_cap(ctx):
     """最新日总市值 > 100亿。"""
     mv = ctx['total_mv']
     return mv is not None and mv > MIN_MARKET_CAP_WAN
+
+
+def _filter_min_amount(ctx):
+    """最新日成交额 > 5亿（amount 单位千元，×1000 为元）。"""
+    amt = ctx.get('latest_amount')
+    return amt is not None and amt > 0 and amt * 1000 > MIN_AMOUNT_YI * 1e8
 
 
 def _filter_enough_bars(ctx):
@@ -248,6 +261,7 @@ def _filter_trend_conf(ctx):
 STOCK_FILTERS = [
     ('非沪深A股', _filter_a_share),
     (f'最新日总市值<={MIN_MARKET_CAP_WAN / 10000:.0f}亿', _filter_min_market_cap),
+    (f'最新日成交额<={MIN_AMOUNT_YI:g}亿', _filter_min_amount),
     (f'有效交易日不足{MIN_BARS}日', _filter_enough_bars),
     (f'短线强弱得分<={MIN_SHORT_STRENGTH:g}', _filter_short_strength),
     ('近期无底部结构(F2/F3)或无长期下跌(F1)', _filter_bottom_struct),
@@ -296,7 +310,7 @@ def read_stock_data(start_date, end_date):
         return []
     query_sql = """
         SELECT d.ts_code, d.trade_date,
-               d.open, d.high, d.low, d.close, d.vol, d.pct_chg,
+               d.open, d.high, d.low, d.close, d.vol, d.amount, d.pct_chg,
                d.short_strength_score, b.total_mv
         FROM stock_daily_t d
         LEFT JOIN stock_daily_basic_info_t b
@@ -337,6 +351,7 @@ def analyze_stocks(data):
             'low':   float(r['low']) if r['low'] is not None else None,
             'close': float(r['close']) if r['close'] is not None else None,
             'vol':   float(r['vol']) if r['vol'] is not None else 0.0,
+            'amount': (float(r['amount']) if r['amount'] is not None else None),
             'pct_chg': (float(r['pct_chg']) if r['pct_chg'] is not None else None),
             'short_strength_score': (float(r['short_strength_score'])
                                      if r.get('short_strength_score') is not None else None),
