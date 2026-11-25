@@ -1269,18 +1269,24 @@ def api_cffex_position_trend():
     return jsonify({'ok': True, 'product': product, 'count': len(points), 'points': points})
 
 
-# 近一年涨跌幅分布：内存缓存（按 latest_date 命中，避免每次页面加载重算 ~1.3s）
-_RET_DIST_CACHE = {'date': None, 'data': None}
+# 涨跌幅分布：内存缓存（按 latest_date + window 命中，避免每次页面加载重算 ~1.3s）
+_RET_DIST_CACHE = {}
 
 @app.route('/api/market_overview_ashare_return_dist')
 def api_market_overview_ashare_return_dist():
-    """A股近一年（250个交易日）前复权涨跌幅分布。
+    """A股涨跌幅分布柱图。
 
-    口径：涨跌幅 = 最新前复权收盘价 / 250个交易日前前复权收盘价 - 1
+    query: window — 基准窗口。
+        ytd    : 当年年初至今（以最近一个交易日为终点，基准为当年首个交易日）。
+        year   : 近 250 交易日（默认，历史兼容）。
+    口径：涨跌幅 = 最新前复权收盘价 / 基准日前复权收盘价 - 1
          前复权价 = 不复权close × 当日qfq_adj_factor / 最新日qfq_adj_factor
-    分箱：从 -80% 起、步长 20%，末档 [100%, +∞)。
-    自动剔除上市不足250个交易日、停牌或复权因子缺失的股票。
+    分箱：-100% 起、步长 20%，末档 [100%, +∞)，超 -100% 并入首档。
+    自动剔除基准日尚未上市、停牌或复权因子缺失的股票。
     """
+    window = request.args.get('window', 'year')
+    if window not in ('year', 'ytd'):
+        window = 'year'
     conn = get_mysql_connection()
     if not conn:
         return jsonify({'error': '数据库连接失败'}), 500
@@ -1290,15 +1296,26 @@ def api_market_overview_ashare_return_dist():
         latest_date = str(cur.fetchone()['d'])
 
         # 缓存命中
-        if _RET_DIST_CACHE['date'] == latest_date and _RET_DIST_CACHE['data'] is not None:
+        ck = f'{latest_date}|{window}'
+        if _RET_DIST_CACHE.get('ck') == ck and _RET_DIST_CACHE.get('data') is not None:
             return jsonify(_RET_DIST_CACHE['data'])
 
-        # 取第 250 个最近交易日作为基准日
-        cur.execute(
-            "SELECT trade_date FROM ("
-            "  SELECT DISTINCT trade_date FROM stock_daily_t ORDER BY trade_date DESC LIMIT 250"
-            ") x ORDER BY trade_date ASC LIMIT 1")
-        base_date = str(cur.fetchone()['trade_date'])
+        if window == 'ytd':
+            year = latest_date[:4]
+            cur.execute(
+                "SELECT MIN(trade_date) AS d FROM stock_daily_t WHERE trade_date >= %s",
+                (year + '0101',))
+            row = cur.fetchone()
+            base_date = str(row['d']) if row and row['d'] else None
+        else:
+            cur.execute(
+                "SELECT trade_date FROM ("
+                "  SELECT DISTINCT trade_date FROM stock_daily_t ORDER BY trade_date DESC LIMIT 250"
+                ") x ORDER BY trade_date ASC LIMIT 1")
+            base_date = str(cur.fetchone()['trade_date'])
+
+        if not base_date:
+            return jsonify({'error': '无法确定基准日'}), 400
 
         cur.execute(
             "SELECT l.ts_code AS code, "
@@ -1318,21 +1335,24 @@ def api_market_overview_ashare_return_dist():
     if total == 0:
         return jsonify({'error': '无可用数据', 'latest_date': latest_date}), 404
 
-    # 分箱：-80% 起、步长 20%，末档 [100%, +∞)
-    start, step = -80.0, 20.0
-    edges = [start + i * step for i in range(int((100 - start) // step) + 1)]  # -80..100
+    # 分箱：-100% 起、步长 20%，末档 [100%, +∞)
+    start, step = -100.0, 20.0
+    edges = [start + i * step for i in range(int((100 - start) // step) + 1)]  # -100..100
     labels = [f'[{edges[i]:+.0f}%, {edges[i+1]:+.0f}%)' for i in range(len(edges) - 1)]
     labels.append(f'[{edges[-1]:+.0f}%, +∞)')
     counts = [0] * len(labels)
     n_bins = len(labels)
     for v in rets:
-        idx = 0
-        for i in range(len(edges) - 1):
-            if v < edges[i + 1]:
-                idx = i
-                break
-        else:
+        if v < edges[0]:
+            idx = 0
+        elif v >= edges[-1]:
             idx = n_bins - 1
+        else:
+            idx = 0
+            for i in range(len(edges) - 1):
+                if v < edges[i + 1]:
+                    idx = i
+                    break
         counts[idx] += 1
 
     bins = []
@@ -1341,6 +1361,7 @@ def api_market_overview_ashare_return_dist():
             'range': lab,
             'count': counts[i],
             'pct': round(counts[i] / total * 100, 2),
+            'mid': round((edges[i] + (edges[i + 1] if i + 1 < len(edges) else edges[-1] + step)) / 2, 1),
         })
 
     import statistics
@@ -1351,6 +1372,7 @@ def api_market_overview_ashare_return_dist():
 
     data = {
         'ok': True,
+        'window': window,
         'latest_date': latest_date,
         'base_date': base_date,
         'total': total,
@@ -1360,7 +1382,7 @@ def api_market_overview_ashare_return_dist():
         'down20_pct': down20_pct,
         'bins': bins,
     }
-    _RET_DIST_CACHE['date'] = latest_date
+    _RET_DIST_CACHE['ck'] = ck
     _RET_DIST_CACHE['data'] = data
     return jsonify(data)
 

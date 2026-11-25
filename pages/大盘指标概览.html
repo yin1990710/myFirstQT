@@ -188,8 +188,9 @@
     <section class="card"><h2>融资额走势（亿元）</h2><div id="chartRz" class="chart"></div></section>
   </div>
   <section class="chart-section">
-    <h2>融券额走势（亿元）</h2>
-    <div id="chartRqYe" class="chart"></div>
+    <h2>当年股票涨跌幅分布（年初至今 · 前复权）</h2>
+    <div id="chartYtdDist" class="chart"></div>
+    <div id="ytdDistFoot" class="subfoot" style="text-align:center;margin-top:8px;color:#5f6b7a;"></div>
   </section>
 </div>
 
@@ -1021,18 +1022,69 @@ function renderCharts(D) {
       { name: '融资买入额', data: D.rzrq.rzmre },
       { name: '融资偿还额', data: D.rzrq.rzche }
     ]}, [BLUE, RED, ORANGE]);
-
-    renderLine('chartRqYe', { unit: '亿元', dates: D.rzrq.dates, series: [
-      { name: '融券余额', data: D.rzrq.rqye }
-    ]}, [RED]);
   }
 
+  // 当年涨跌幅分布柱图（异步拉，不阻塞主 render）
+  renderYtdDist();
+
   window.addEventListener('resize', function() {
-    ['chartIF', 'chartIC', 'chartIM', 'chartRz', 'chartRqYe'].forEach(function(id) {
+    ['chartIF', 'chartIC', 'chartIM', 'chartRz', 'chartYtdDist'].forEach(function(id) {
       var inst = echarts.getInstanceByDom(document.getElementById(id));
       if (inst) inst.resize();
     });
   });
+}
+
+// ---------- 当年涨跌幅分布 ----------
+function renderYtdDist() {
+  var el = document.getElementById('chartYtdDist');
+  var foot = document.getElementById('ytdDistFoot');
+  if (!el) return;
+  fetch('/api/market_overview_ashare_return_dist?window=ytd')
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (!d.ok || !d.bins) { el.innerHTML = '<div style="color:#888;padding:20px;text-align:center">数据不可用</div>'; return; }
+      var labels = d.bins.map(function(b) { return b.range; });
+      var counts = d.bins.map(function(b) { return b.count; });
+      // 按区间中点正负着色：负值绿、正值红
+      var colors = d.bins.map(function(b) { return b.mid < 0 ? '#2ecc71' : '#e74c3c'; });
+      var maxCount = Math.max.apply(null, counts);
+      echarts.init(el).setOption({
+        tooltip: {
+          trigger: 'axis',
+          formatter: function(params) {
+            var p = params[0];
+            var bin = d.bins[p.dataIndex];
+            return bin.range + '<br/>股票数：<b>' + bin.count + '</b>（' + bin.pct + '%）';
+          }
+        },
+        grid: { left: 60, right: 20, top: 30, bottom: 80 },
+        xAxis: {
+          type: 'category',
+          data: labels,
+          axisLabel: { rotate: 35, fontSize: 11, color: '#5f6b7a' },
+          axisLine: { lineStyle: { color: '#cfd6df' } }
+        },
+        yAxis: {
+          type: 'value',
+          name: '股票数',
+          nameTextStyle: { color: '#5f6b7a' },
+          axisLabel: { color: '#5f6b7a' },
+          splitLine: { lineStyle: { color: '#eef1f5' } }
+        },
+        series: [{
+          type: 'bar',
+          data: counts.map(function(v, i) { return { value: v, itemStyle: { color: colors[i] } }; }),
+          barMaxWidth: 42,
+          label: { show: true, position: 'top', color: '#5f6b7a', fontSize: 10,
+                   formatter: function(p) { return p.value > 0 ? p.value : ''; } }
+        }]
+      });
+      foot.innerHTML =
+        '基准日 ' + d.base_date + ' → ' + d.latest_date + ' · 样本 ' + d.total +
+        ' 只 · 中位数 ' + d.median + '% · 上涨占比 ' + d.positive_pct + '%';
+    })
+    .catch(function(err) { el.innerHTML = '<div style="color:#888;padding:20px;text-align:center">加载失败</div>'; });
 }
 </script>
 </body>
