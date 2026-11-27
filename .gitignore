@@ -88,3 +88,10 @@ Thumbs.db
 
 # 本地账号密码文件，严禁入库
 static/login
+
+# 临时分析输出目录（波浪图演示、绘图脚本输出等）
+output/
+outputs/
+
+# 旧的波浪分析文档目录（拼写错误，已废弃）
+anlayser/
