@@ -14,7 +14,6 @@
    b. 过去 200 个交易日 最低收盘价/最高收盘价 < 50%，且最低收盘价出现在最近 30 个交易日内（空间足够）
    c. 最近 10 个交易日 ma30 逐渐走平：T日与T-10日的 ma30 连线斜率 > 0（筑底时间足够）
    d. 最近 3 个交易日 ma5 均高于 ma30
-   e. 最新一个交易日短线强弱得分 short_strength_score > 75
 3. 根据股票代码去除非 A 股（仅保留 .SH / .SZ）
 4. 选股结果写入 strategy_selected_stock_daily_t 表（便于回测）
 """
@@ -40,7 +39,6 @@ RANGE_MAX_RATIO = 0.50       # 近200日 最低收盘/最高收盘 上限
 RECENT_DAYS = 30             # 最低收盘价须出现在最近N个交易日内
 MA30_SLOPE_DAYS = 10         # ma30斜率观察期：T日 vs T-N日
 RECENT_MA_DAYS = 3           # 最近N个交易日 ma5 均须高于 ma30
-MIN_SHORT_STRENGTH = 70      # 最新日短线强弱得分下限
 
 
 # ---------- 工具函数 ----------
@@ -176,12 +174,6 @@ def _filter_ma5_above_ma30(records):
     return True
 
 
-def _filter_short_strength(records):
-    """最新一个交易日短线强弱得分 > MIN_SHORT_STRENGTH（无得分视为不通过）。"""
-    s = records[-1].get('short_strength_score')
-    return s is not None and s > MIN_SHORT_STRENGTH
-
-
 def _filter_min_amount(records):
     """最新一个交易日成交额 > 5亿（amount 单位千元，×1000 为元）。"""
     amt = records[-1].get('amount')
@@ -197,7 +189,6 @@ STOCK_FILTERS = [
     (f'最低收盘价不在近{RECENT_DAYS}个交易日内', _filter_min_in_recent),
     (f'T日与T-{MA30_SLOPE_DAYS}日ma30连线斜率<=0', _filter_ma30_slope),
     (f'近{RECENT_MA_DAYS}日存在ma5<=ma30', _filter_ma5_above_ma30),
-    (f'短线强弱得分<={MIN_SHORT_STRENGTH:g}', _filter_short_strength),
 ]
 
 
@@ -303,15 +294,14 @@ def main():
     target_date = get_target_date()
 
     print("=" * 80)
-    print("📊 底部反弹选股策略 (200日深调空间+最低点近30日+ma30走平回升+ma5多头+短线得分)")
+    print("📊 底部反弹选股策略 (200日深调空间+最低点近30日+ma30走平回升+ma5多头)")
     print("=" * 80)
     print("\n📊 选股逻辑：")
-    print("  1. 基础过滤：A股上市，最新日总市值 > 50亿")
-    print("  2. 近200个交易日 最低收盘价/最高收盘价 < 50%")
-    print("  3. 最低收盘价出现在最近30个交易日内")
-    print("  4. T日与T-10日的ma30连线斜率 > 0（ma30走平回升）")
-    print(f"  5. 最近3个交易日 ma5 均高于 ma30")
-    print(f"  6. 最新交易日短线强弱得分 > {MIN_SHORT_STRENGTH}")
+    print(f"  1. 基础过滤：沪深A股，最新日总市值 > {MIN_TOTAL_MV_WAN/10000:.0f}亿，最新日成交额 > {MIN_AMOUNT_YI:g}亿")
+    print(f"  2. 近{MIN_BARS}个交易日 最低收盘价/最高收盘价 < {RANGE_MAX_RATIO*100:.0f}%")
+    print(f"  3. 最低收盘价出现在最近{RECENT_DAYS}个交易日内")
+    print(f"  4. T日与T-{MA30_SLOPE_DAYS}日的ma30连线斜率 > 0（ma30走平回升）")
+    print(f"  5. 最近{RECENT_MA_DAYS}个交易日 ma5 均高于 ma30")
     print("=" * 80)
 
     # ---------- 步骤A：获取最近 200 个交易日 ----------

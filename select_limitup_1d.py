@@ -39,7 +39,6 @@ PULLBACK_ABS_PCT = 5.0          # B日次日~A日单日涨跌幅绝对值上限�
 RECENT_MA_DAYS = 3              # 最近需满足 ma5 > ma30 的交易日数
 MIN_YANG_DAYS = 4               # 窗口内阳线最少根数
 YANG_VOL_RATIO = 1.5            # 阳线平均成交量 / 阴线平均成交量 下限
-MIN_SHORT_STRENGTH = 60.0       # 最新日短线强弱得分 > 60（无得分视为不通过）
 
 
 # ---------- 工具函数 ----------
@@ -183,12 +182,6 @@ def _filter_yang_volume(ctx):
     return ctx['yang_avg_vol'] > YANG_VOL_RATIO * ctx['yin_avg_vol']
 
 
-def _filter_short_strength(ctx):
-    """最新日短线强弱得分 > MIN_SHORT_STRENGTH（60，无得分视为不通过）。"""
-    s = ctx.get('short_strength_score')
-    return s is not None and s > MIN_SHORT_STRENGTH
-
-
 # 过滤条件注册表：每个条件为 (淘汰原因名称, 函数)
 STOCK_FILTERS = [
     (f'非A日行情或有效交易日不足{LOOKBACK_DAYS}日', _filter_target_date_and_bars),
@@ -198,7 +191,6 @@ STOCK_FILTERS = [
     (f'近{RECENT_MA_DAYS}日存在ma5<=ma30', _filter_ma5_above_ma30),
     (f'近{LOOKBACK_DAYS}日阳线<{MIN_YANG_DAYS}根', _filter_yang_count),
     (f'阳线平均量未超阴线{YANG_VOL_RATIO:g}倍', _filter_yang_volume),
-    (f'短线强弱得分<={MIN_SHORT_STRENGTH:g}', _filter_short_strength),
 ]
 
 
@@ -344,7 +336,6 @@ def main():
     print(f"  3. B日次日至A日单日涨跌幅绝对值 < {PULLBACK_ABS_PCT:g}%")
     print(f"  4. 近{RECENT_MA_DAYS}日 ma5 > ma30")
     print(f"  5. 近{LOOKBACK_DAYS}日阳线>={MIN_YANG_DAYS}根，阳线平均量>阴线{YANG_VOL_RATIO:g}倍")
-    print(f"  6. 最新日短线强弱得分 > {MIN_SHORT_STRENGTH:g}")
     print("=" * 80)
 
     # ---------- 步骤A：获取最近 10 个交易日 ----------

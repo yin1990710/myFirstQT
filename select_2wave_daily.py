@@ -14,7 +14,7 @@
 4. 最近一个交易日涨幅 > 5%，或最近 3 个交易日内 turning_point 出现「波谷」
 5. 最近一个交易日总市值 total_mv（万元）> 2亿（20,000 万元）
 6. 最近一个交易日成交额 amount × 1000 > 5亿
-7. 最近一个交易日短线强弱得分 short_strength_score > 60
+（短线强弱得分条件已整体移除，无其他附加条件）
 
 基础门槛：流通市值 circ_mv ≥ 50亿、有效交易日数据 ≥ 45 日。
 过滤条件采用 STOCK_FILTERS 注册表方式，新增条件只需追加一个过滤函数与一行注册。
@@ -128,7 +128,7 @@ MIN_FIRST_WAVE_GAIN = 15.0     # 第一波涨幅≥15%
 MA30_BREAK_TOLERANCE = 0.90    # 回调收盘价不低于当日MA30×0.9（允许10%误差）
 MAX_ADJUST_VOL_RATIO = 0.60    # 调整期均量≤放量上涨阶段均量的60%
 MIN_TODAY_GAIN = 5.0           # 最新日涨幅≥5%
-MIN_SHORT_STRENGTH = 65.0      # 最新日短线强弱得分>65
+MIN_SHORT_STRENGTH = 65.0      # 已废弃（短线强弱得分条件已整体移除）
 
 
 def _filter_circ_mv(ctx):
@@ -176,12 +176,6 @@ def _filter_amount(ctx):
     return (ctx['amount'] or 0) * 1000 > MIN_AMOUNT_YI * 1e8
 
 
-def _filter_short_strength(ctx):
-    """最新日短线强弱得分>75（无得分视为不通过）。"""
-    s = ctx['short_strength_score']
-    return s is not None and s > MIN_SHORT_STRENGTH
-
-
 # 过滤条件注册表：每个条件为 (淘汰原因名称, 函数)；函数入参为单只股票的特征上下文 ctx，返回 True=通过
 STOCK_FILTERS = [
     (f'流通市值<{MIN_CIRC_MV_WAN / 10000:g}亿', _filter_circ_mv),
@@ -192,7 +186,6 @@ STOCK_FILTERS = [
     (f'今日涨幅<{MIN_TODAY_GAIN:g}%且近3日无波谷', _filter_start_signal),
     (f'总市值<{MIN_TOTAL_MV_WAN / 10000:g}亿', _filter_total_mv),
     (f'最新日成交额<={MIN_AMOUNT_YI:g}亿', _filter_amount),
-    (f'短线强弱得分<={MIN_SHORT_STRENGTH:g}', _filter_short_strength),
 ]
 
 
@@ -361,9 +354,8 @@ def main():
     print("  2. 调整阶段：未跌破30日均线（允许10%的误差）")
     print("  3. 量能特征：调整期间成交量较放量上涨阶段萎缩60%以下")
     print("  4. 启动信号：今日涨幅≥5% OR 近3个交易日出现波谷")
-    print("  5. 市值门槛：总市值≥2亿")
+    print("  5. 市值门槛：流通市值≥50亿、总市值≥2亿")
     print("  6. 流动性：成交额超过5亿")
-    print("  7. 强弱门槛：最新交易日短线强弱得分>75分")
     print("=" * 80)
 
     data = read_stock_data(days=120)

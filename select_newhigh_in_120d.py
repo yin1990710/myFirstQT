@@ -87,7 +87,6 @@ MAX_AMPLITUDE = 30.0          # 前119日收盘区间振幅上限（%）
 MIN_GAIN = 5.0                # 最新日涨幅下限（%）
 MIN_TOTAL_MV_WAN = 1_000_000  # 最新日总市值下限（万元）= 100亿
 MIN_AMOUNT_YI = 5.0           # 最新日成交额下限（亿元）；amount单位千元，amount×1000为元
-MIN_SHORT_STRENGTH = 70.0      # 最新日短线强弱得分>70
 
 
 def build_context(group):
@@ -167,12 +166,6 @@ def _filter_min_market_cap(ctx):
     return mv is not None and mv >= MIN_TOTAL_MV_WAN
 
 
-def _filter_short_strength(ctx):
-    """最新一个交易日短线强弱得分 > MIN_SHORT_STRENGTH（无得分视为不通过）。"""
-    s = ctx.get('short_strength_score')
-    return s is not None and s > MIN_SHORT_STRENGTH
-
-
 # 过滤条件注册表：每个条件为 (淘汰原因名称, 函数)；函数入参为单只股票的特征上下文 ctx，返回 True=通过
 STOCK_FILTERS = [
     (f'最新日总市值<{MIN_TOTAL_MV_WAN/10000:.0f}亿', _filter_min_market_cap),
@@ -182,7 +175,6 @@ STOCK_FILTERS = [
     ('最新收盘未创120日新高', _filter_new_high),
     (f'最新日涨幅<={MIN_GAIN:g}%', _filter_gain),
     (f'最新日成交额<={MIN_AMOUNT_YI:g}亿', _filter_amount),
-    (f'短线强弱得分<={MIN_SHORT_STRENGTH:g}', _filter_short_strength),
 ]
 
 

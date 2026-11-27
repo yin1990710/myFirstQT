@@ -18,7 +18,7 @@ V形反转 / 底部放量突破选股 (select_v_reverse.py)
   trend_conf    = F5 或 F6
   signal        = bottom_struct & vol_conf & trend_conf
 
-基础门槛：沪深A股、最新日总市值 > 100亿、短线强弱得分 > 60、有效交易日 >= 250日。
+基础门槛：沪深A股、最新日总市值 > 100亿、最新日成交额 ≥ 5亿、有效交易日 >= 250日。
 全部条件以 STOCK_FILTERS 注册表实现，新增条件只需追加一行注册。
 
 选股结果写入 strategy_selected_stock_daily_t 表（便于回测，取 Top N）。
@@ -68,7 +68,6 @@ VOL_Z_THRESHOLD = 3.0      # 量能 z-score 阈值
 # 基础门槛
 MIN_MARKET_CAP_WAN = 1_000_000  # 总市值下限（万元）= 100亿
 MIN_AMOUNT_YI = 5.0             # 最新日成交额下限（亿元，amount单位千元）
-MIN_SHORT_STRENGTH = 60.0       # 最新日短线强弱得分 > 60
 TOP_N = 50
 
 
@@ -236,12 +235,6 @@ def _filter_enough_bars(ctx):
     return ctx['bars'] >= MIN_BARS
 
 
-def _filter_short_strength(ctx):
-    """最新日短线强弱得分 > 60（无得分视为不通过）。"""
-    s = ctx.get('short_strength_score')
-    return s is not None and s > MIN_SHORT_STRENGTH
-
-
 def _filter_bottom_struct(ctx):
     """近45日存在底部结构(F2 或 F3) 且 近90日存在长期下跌(F1)。"""
     return ctx['bottom_struct']
@@ -263,7 +256,6 @@ STOCK_FILTERS = [
     (f'最新日总市值<={MIN_MARKET_CAP_WAN / 10000:.0f}亿', _filter_min_market_cap),
     (f'最新日成交额<={MIN_AMOUNT_YI:g}亿', _filter_min_amount),
     (f'有效交易日不足{MIN_BARS}日', _filter_enough_bars),
-    (f'短线强弱得分<={MIN_SHORT_STRENGTH:g}', _filter_short_strength),
     ('近期无底部结构(F2/F3)或无长期下跌(F1)', _filter_bottom_struct),
     ('量能未爆发(vol_z60<3且无F4放量突破)', _filter_vol_conf),
     ('未收复长期均线且无连续放量上攻(F5/F6均无)', _filter_trend_conf),
@@ -416,7 +408,7 @@ def main():
     print(f"🌊 V形反转 / 底部放量突破选股 — 目标日期 {target_date}")
     print(f"   F1长期下跌 | F2底部缩量横盘 | F3双底抬高 | F4放量突破大阳 | F5收复MA60 | F6连续放量上攻")
     print(f"   信号 = (近45日F2∨F3) ∧ (近90日F1) ∧ (vol_z60≥3∨F4) ∧ (F5∨F6)")
-    print(f"   门槛：市值>{MIN_MARKET_CAP_WAN/10000:.0f}亿 | SSS>{MIN_SHORT_STRENGTH:g} | 交易日≥{MIN_BARS}")
+    print(f"   门槛：市值>{MIN_MARKET_CAP_WAN/10000:.0f}亿 | 成交额≥{MIN_AMOUNT_YI:g}亿 | 交易日≥{MIN_BARS}")
     print("=" * 80)
 
     trade_dates = get_last_n_trade_dates(target_date, LOOKBACK_DAYS)
