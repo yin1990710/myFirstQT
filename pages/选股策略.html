@@ -165,7 +165,7 @@ function renderCat(cat) {
     box.innerHTML = '<div style="font-size:13px;color:#888;">该分类下暂无策略</div>';
     return;
   }
-  box.innerHTML = items.map((s, idx) => {
+  box.innerHTML = items.map((s) => {
     const backLink = s.strategy
         ? `<a class="to-backtest" href="/backtest?strategy=${encodeURIComponent(s.strategy)}">查看「${esc(s.strategy)}」回测结果 →</a>`
         : '';
@@ -175,7 +175,7 @@ function renderCat(cat) {
             onclick="event.stopPropagation()">以股选股 →</a>`
         : '';
     return `
-    <details class="strategy" ${idx === 0 ? 'open' : ''}>
+    <details class="strategy">
       <summary>
         <span>${esc(s.title)}</span>
         ${s.strategy ? `<span class="badge">${esc(s.strategy)}</span>` : ''}

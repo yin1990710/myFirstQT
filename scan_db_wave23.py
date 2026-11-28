@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from wave23_scanner import analyze, PHASE_DESC
+from select_wave23_scanner import analyze, PHASE_DESC
 
 # ---------------- 连接配置 ----------------
 DB = dict(host="localhost", port=3306, user="root",
