@@ -9,7 +9,7 @@
       var b = btn || document.getElementById('addToPoolBtn');
       if (!b) return;
       b.classList.remove('added');
-      b.textContent = '加入我的股票池';
+      b.textContent = '+我的股票池';
       b.disabled = false;
     },
     // opts: { ts_code, stock_name, trade_date(YYYY-MM-DD 或 YYYYMMDD), button }

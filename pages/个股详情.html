@@ -9,6 +9,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="/static/echarts.min.js"></script>
 <script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
+<script src="/static/kline_chart.js"></script>
 <style>
   body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; padding: 16px 70px;
          background: #f7f8fa; color: #222; }
@@ -34,6 +35,10 @@
   .nav-arrow.right { right: 10px; }
   .nav-arrow:hover:not(.disabled) { background: #1a73e8; color: #fff; border-color: #1a73e8; }
   .nav-arrow.disabled { color: #ccc; cursor: not-allowed; pointer-events: none; }
+  /* 压力/支撑线操作按钮 */
+  .sr-btn { background: #1b2430; border: 1px solid #2f3a48; color: #c9d4e3; font-size: 12px;
+            padding: 3px 10px; border-radius: 4px; cursor: pointer; margin-left: 6px; }
+  .sr-btn:hover { background: #243141; color: #fff; }
 </style>
 </head>
 <body>
@@ -42,6 +47,10 @@
   <h1 id="title">加载中…<span class="code" id="code"></span></h1>
   <span id="pos"></span>
   <span class="legend"><i></i>橙色虚线 = 策略选中日（标签为策略名）</span>
+  <span class="sr-tools">
+    <button class="sr-btn" type="button" data-sr-add="res" title="新增压力线">+ 压力</button>
+    <button class="sr-btn" type="button" data-sr-add="sup" title="新增支撑线">+ 支撑</button>
+  </span>
   <span id="msg"></span>
 </div>
 <div id="chart"></div>
@@ -131,98 +140,24 @@ async function loadStock(code) {
   }
 }
 
-function renderChart(d) {
-  // 合并并行的成交量数组，便于渲染与 tooltip 取用
-  const rows = d.klines.map((k, i) => ({
-    ...k, vol: d.vols ? d.vols[i] : null,
-    amount: d.amounts ? d.amounts[i] : null,   // 千元
-  }));
-  const dates = rows.map(k => k.date);
-  // ECharts 蜡烛图：[open, close, low, high]；A股习惯 涨红跌绿
-  const candle = rows.map(k => k.ohlc);
-  const markMap = {};                 // date -> 策略串（tooltip 用）
-  d.marks.forEach(m => { markMap[m.date] = m.strategy; });
-  const volumes = rows.map(k => {
-    const up = k.ohlc[1] >= k.ohlc[0];
-    return { value: k.vol, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
-  });
-  // 左上角基础指标：总市值 / TTM PE（stock_daily_basic_info_t）
-  const basicTxt = (function () {
-    const b = d.basic || {};
-    const mv = (b.total_mv_yi != null) ? Number(b.total_mv_yi).toFixed(2) + '亿元' : '—';
-    const pe = (b.pe_ttm != null && isFinite(b.pe_ttm)) ? Number(b.pe_ttm).toFixed(2) : '—';
-    return '总市值 ' + mv + '　TTM PE ' + pe;
-  })();
-
-  const option = {
-    animation: false,
-    backgroundColor: '#000',
-    title: { text: `${d.stock_name || ''} ${d.ts_code || ''} 近${rows.length}日K线　　${basicTxt}`, left: 10, top: 4,
-             textStyle: { fontSize: 12, color: '#9aa4b2' } },
-    grid: [
-      { left: 62, right: 24, top: 40, height: '62%' },
-      { left: 62, right: 24, top: '74%', height: '14%' }
-    ],
-    tooltip: {
-      trigger: 'axis', axisPointer: { type: 'cross' },
-      formatter: params => {
-        if (!params || !params.length) return '';
-        const date = params[0].axisValue;
-        const k = rows.find(x => x.date === date);
-        if (!k) return date;
-        const [o, c, lo, hi] = k.ohlc;
-        const pct = k.pct_chg;
-        const pctColor = pct === null || pct === undefined ? '#888'
-              : (pct > 0 ? '#d93025' : (pct < 0 ? '#0f9d58' : '#888'));
-        const pctTxt = pct === null || pct === undefined ? '—'
-              : (pct > 0 ? '+' : '') + pct.toFixed(2) + '%';
-        const volTxt = k.vol == null ? '—' : (k.vol / 10000).toFixed(2) + ' 万手';
-        let html = `<b>${date}</b><br/>开 ${o}　收 ${c}<br/>低 ${lo}　高 ${hi}`
-                 + `<br/>涨跌 <span style="color:${pctColor}">${pctTxt}</span>`
-                 + `<br/>量 ${volTxt}`;
-        if (markMap[date]) html += `<br/><span style="color:#f5a623">★ 策略选中: ${markMap[date]}</span>`;
-        return html;
-      }
-    },
-    xAxis: [
-      { type: 'category', data: dates, gridIndex: 0, boundaryGap: true,
-        axisLine: { onZero: false }, splitLine: { show: false }, axisLabel: { show: false } },
-      { type: 'category', data: dates, gridIndex: 1, boundaryGap: true,
-        axisLabel: { fontSize: 10 } }
-    ],
-    yAxis: [
-      { scale: true, gridIndex: 0 },
-      { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: {
-          formatter: v => (v / 10000).toFixed(0) + '万' } }
-    ],
-    dataZoom: [
-      { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },
-      { type: 'slider', xAxisIndex: [0, 1], top: '92%', height: 18, start: 0, end: 100 }
-    ],
-    series: [
-      {
-        name: '日K', type: 'candlestick', data: candle, xAxisIndex: 0, yAxisIndex: 0,
-        itemStyle: { color: '#d93025', color0: '#0f9d58',
-                     borderColor: '#d93025', borderColor0: '#0f9d58' },
-        markPoint: {
-          symbol: 'triangle', symbolSize: 12, symbolRotate: 180, symbolOffset: [0, -34],
-          itemStyle: { color: '#f5a623' },
-          label: { show: true, position: 'top', color: '#f5a623', fontSize: 9, formatter: '{b}' },
-          silent: true,
-          data: d.marks.map(function (m) {
-            var k = rows.find(function (x) { return x.date === m.date; });
-            return k ? { coord: [m.date, k.ohlc[3]], name: m.strategy } : null;
-          }).filter(Boolean)
-        }
-      },
-      {
-        name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1,
-        barWidth: '70%'
-      }
-    ]
-  };
-  chart.setOption(option, true);
+function renderChart(d){
+  // 统一使用共享 K 线组件（与策略选股结果页样式一致）
+  const el = document.getElementById('chart');
+  if(!el) return;
+  if(chart){ try{ chart.dispose(); }catch(e){} chart = null; }
+  const klines = (d.klines || []).slice(-400);
+  if(!klines.length) return;
+  KlineChart.render(el, klines, (d.vols || []).slice(-400), (d.amounts || []).slice(-400),
+                    d.marks || [], d.ts_code || codeFromUrl(), d.stock_name || '', null, d.basic);
+  chart = el._echart || chart;
 }
+
+// 顶部「+ 压力 / + 支撑」按钮：在共享 K 线图上新增线条
+document.querySelectorAll('[data-sr-add]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    if (chart && chart.__srAdd) chart.__srAdd(b.getAttribute('data-sr-add'));
+  });
+});
 
 init();
 </script>

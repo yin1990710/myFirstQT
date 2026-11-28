@@ -119,7 +119,17 @@
   .strong-block .sub-tbl th{background:#eef4ff;color:#333;font-weight:600;}
   .strong-block .sub-tbl td.left{text-align:left;}
   .strong-block .sub-loading{text-align:center;color:#1a73e8;padding:12px;}
+
+  .kline-loading { text-align: center; padding: 40px; color: #888; font-size: 14px; }
+  tr.stock-row { cursor: pointer; }
 </style>
+<script src="/static/echarts.min.js"></script>
+<script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
+<script src="/static/monitor_alert.js"></script>
+<script src="/static/add_to_pool.js"></script>
+<script src="/static/kline_chart.js"></script>
+<script src="/static/kline_modal.js"></script>
+<link rel="stylesheet" href="/static/kline_modal.css">
 </head>
 <body>
 <header class="navbar">
@@ -447,10 +457,9 @@ function renderMainStocks(subEl, d, td){
     const code = esc(r.ts_code);
     const name = esc(r.stock_name);
     const sc = (r.short_strength_score==null) ? '-' : Number(r.short_strength_score).toFixed(1);
-    const url = `/stock-detail?code=${encodeURIComponent(r.ts_code)}&date=${dStr}`;
-    return `<tr>
-      <td class="left"><a href="${url}" class="stock-link">${code}</a></td>
-      <td class="left"><a href="${url}" class="stock-link">${name}</a></td>
+    return `<tr class="stock-row" data-code="${code}" data-name="${name}" onclick="openKlineModal(this)">
+      <td class="left">${code}</td>
+      <td class="left">${name}</td>
       <td class="pos"><b>${sc}</b></td>
     </tr>`;
   }).join('');
@@ -574,10 +583,11 @@ function renderStocks(subEl, d){
       (v==null) ? '<td class="muted">-</td>' : `<td>${Number(v).toFixed(2)}%</td>`
     ).join('');
     const avg = (r.avg_turnover==null) ? '<span class="muted">-</span>' : Number(r.avg_turnover).toFixed(2)+'%';
-    const url = `/stock-detail?code=${encodeURIComponent(r.ts_code)}&date=${latestDate}`;
-    return `<tr>
-      <td class="left"><a href="${url}" class="stock-link">${esc(r.ts_code)}</a></td>
-      <td class="left"><a href="${url}" class="stock-link">${esc(r.stock_name)}</a></td>
+    const code = esc(r.ts_code);
+    const name = esc(r.stock_name);
+    return `<tr class="stock-row" data-code="${code}" data-name="${name}" onclick="openKlineModal(this)">
+      <td class="left">${code}</td>
+      <td class="left">${name}</td>
       ${tvs}
       <td class="pos"><b>${avg}</b></td>
     </tr>`;
@@ -590,6 +600,44 @@ function renderStocks(subEl, d){
 renderHead();
 loadData();
 loadStrong3d();
+
+// ---- 行点击弹出近400日K线浮层（统一组件 KlineModal，样式以策略选股结果页为基准） ----
+function klineRowCode(tr) {
+  return tr.dataset.code || '';
+}
+// 仅在当前可见的股票行之间切换（收起的行业子表不参与）
+function klineStockRows() {
+  return Array.from(document.querySelectorAll('tr.stock-row'))
+    .filter(tr => tr.offsetParent !== null);
+}
+function klineNavState(code) {
+  const rows = klineStockRows();
+  const idx = rows.findIndex(tr => klineRowCode(tr) === code);
+  return {
+    prevDisabled: idx <= 0,
+    nextDisabled: idx < 0 || idx >= rows.length - 1,
+    onPrev: () => stepKline(-1),
+    onNext: () => stepKline(1)
+  };
+}
+function stepKline(dir) {
+  const rows = klineStockRows();
+  const cur = window.KlineModal ? KlineModal.currentCode() : '';
+  const idx = rows.findIndex(tr => klineRowCode(tr) === cur);
+  if (idx < 0) return;
+  const target = rows[idx + dir];
+  if (target) openKlineModal(target);
+}
+function openKlineModal(tr) {
+  const code = tr.dataset.code || '';
+  if (!code) return;
+  KlineModal.open({
+    code: code,
+    name: tr.dataset.name || '',
+    nav: klineNavState(code)
+  });
+}
+
 </script>
 </body>
 </html>

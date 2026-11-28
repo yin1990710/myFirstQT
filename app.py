@@ -2733,6 +2733,9 @@ def api_kline():
         marks = []
 
     stock_name = next((m['stock_name'] for m in marks if m.get('stock_name')), None)
+    if not stock_name:
+        name_rows = query_db("SELECT stock_name FROM stock_info_t WHERE ts_code = %s", (code,))
+        stock_name = name_rows[0]['stock_name'] if name_rows else None
     # 最新总市值/TTM PE（stock_daily_basic_info_t，总市值单位为万元）
     basic_rows = query_db("""
         SELECT trade_date, total_mv, pe_ttm
@@ -3715,7 +3718,7 @@ def api_kline_range():
     if not code:
         return jsonify({'error': '缺少 code 参数'}), 400
 
-    sql = """SELECT trade_date, open, high, low, close, vol, pct_chg
+    sql = """SELECT trade_date, open, high, low, close, vol, amount, pct_chg
              FROM stock_daily_t WHERE ts_code = %s"""
     params = [code]
     if start:
@@ -3737,6 +3740,7 @@ def api_kline_range():
             'date': _fmt_date(r['trade_date']),
             'ohlc': [r['open'], r['close'], r['low'], r['high']],
             'vol': r['vol'],
+            'amount': r['amount'],
             'pct_chg': r['pct_chg'],
         })
 
@@ -3744,10 +3748,27 @@ def api_kline_range():
     name_rows = query_db("SELECT stock_name FROM stock_info_t WHERE ts_code = %s", (code,))
     stock_name = name_rows[0]['stock_name'] if name_rows else None
 
+    # 最新总市值/TTM PE（stock_daily_basic_info_t，总市值单位为万元）
+    basic_rows = query_db("""
+        SELECT trade_date, total_mv, pe_ttm
+        FROM stock_daily_basic_info_t
+        WHERE ts_code = %s
+        ORDER BY trade_date DESC LIMIT 1
+    """, (code,))
+    basic = None
+    if basic_rows:
+        b = basic_rows[0]
+        basic = {
+            'trade_date': _fmt_date(b['trade_date']),
+            'total_mv_yi': round(b['total_mv'] / 10000, 2) if b['total_mv'] is not None else None,
+            'pe_ttm': b['pe_ttm'],
+        }
+
     return jsonify({
         'ts_code': code,
         'stock_name': stock_name,
         'klines': klines,
+        'basic': basic,
     })
 
 
