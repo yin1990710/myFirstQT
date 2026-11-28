@@ -50,6 +50,7 @@
   <span class="sr-tools">
     <button class="sr-btn" type="button" data-sr-add="res" title="新增压力线">+ 压力</button>
     <button class="sr-btn" type="button" data-sr-add="sup" title="新增支撑线">+ 支撑</button>
+    <button class="sr-btn" type="button" data-trend-add="1" title="新增趋势线">+趋势</button>
   </span>
   <span id="msg"></span>
 </div>
@@ -153,6 +154,11 @@ function renderChart(d){
 }
 
 // 顶部「+ 压力 / + 支撑」按钮：在共享 K 线图上新增线条
+document.querySelectorAll('[data-trend-add]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    if (chart && chart.__trendBegin) chart.__trendBegin();
+  });
+});
 document.querySelectorAll('[data-sr-add]').forEach(function (b) {
   b.addEventListener('click', function () {
     if (chart && chart.__srAdd) chart.__srAdd(b.getAttribute('data-sr-add'));

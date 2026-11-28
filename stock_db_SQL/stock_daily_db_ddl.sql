@@ -312,13 +312,23 @@ CREATE TABLE `stock_daily_t` (
   `ma30` float DEFAULT NULL,
   `qfq_adj_factor` float DEFAULT NULL,
   `short_strength_score` decimal(5,1) DEFAULT NULL COMMENT '短线强弱得分SSS(0-100,综合五维加权)',
-  `resistance_levels` text NULL COMMENT '压力位列表(JSON数组)',
-  `support_levels` text NULL COMMENT '支撑位列表(JSON数组)',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_ts_date` (`ts_code`,`trade_date`),
   KEY `idx_ts_code` (`ts_code`),
   KEY `idx_trade_date` (`trade_date`)
 ) ENGINE=InnoDB AUTO_INCREMENT=42099466 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='股票日数据表';
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `stock_line_t`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `stock_line_t` (
+  `ts_code` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '股票代码',
+  `resistance_levels` text COLLATE utf8mb4_unicode_ci NULL COMMENT '压力位列表(JSON数组)',
+  `support_levels` text COLLATE utf8mb4_unicode_ci NULL COMMENT '支撑位列表(JSON数组)',
+  `trend_lines` text COLLATE utf8mb4_unicode_ci NULL COMMENT '趋势线列表(JSON数组，元素为{s:[日期,价格],e:[日期,价格]})',
+  `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`ts_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='股票K线手工标注线（压力/支撑/趋势）';
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `stock_dfcf_industry_t`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;

@@ -2820,41 +2820,110 @@ def _parse_sr_levels(value):
     return out
 
 
+def _parse_trend_lines(value):
+    """TEXT(JSON 数组) → 趋势线列表 [{s:[日期,价格], e:[日期,价格]}]；非法值返回空数组。"""
+    if not value:
+        return []
+    try:
+        arr = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(arr, list):
+        return []
+    out = []
+    for item in arr[:10]:
+        if not isinstance(item, dict):
+            continue
+        s, e = item.get('s'), item.get('e')
+        if not (isinstance(s, list) and isinstance(e, list) and len(s) == 2 and len(e) == 2):
+            continue
+        try:
+            out.append({'s': [str(s[0]), round(float(s[1]), 2)],
+                        'e': [str(e[0]), round(float(e[1]), 2)]})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+# 可叠加到个股K线上的指数 MA5（key → (ts_code, 名称)）
+_INDEX_MA5_MAP = {
+    'kc50': ('000688.SH', '科创50'),
+    'zzqz': ('000985.CSI', '中证全指'),
+    'cyb': ('399006.SZ', '创业板'),
+}
+
+
+@app.route('/api/index_ma5')
+def api_index_ma5():
+    """返回指定指数最近约 600 个交易日的 MA5，供个股K线叠加展示。"""
+    key = (request.args.get('key') or '').strip()
+    if key not in _INDEX_MA5_MAP:
+        return jsonify({'ok': False, 'error': 'key 须为 kc50 / zzqz / cyb'}), 400
+    ts_code, name = _INDEX_MA5_MAP[key]
+
+    rows_full = query_db("""
+        SELECT trade_date, close FROM stock_index_daily_t
+        WHERE ts_code = %s ORDER BY trade_date DESC LIMIT 600
+    """, (ts_code,))
+    rows_recent = query_db("""
+        SELECT trade_date, close FROM index_daily_t
+        WHERE ts_code = %s ORDER BY trade_date DESC LIMIT 600
+    """, (ts_code,))
+    if rows_full is None and rows_recent is None:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+
+    merged = {}
+    for r in (rows_recent or []):
+        merged[_fmt_date(r['trade_date'])] = float(r['close'])
+    for r in (rows_full or []):          # stock_index_daily_t 历史更长，优先
+        merged[_fmt_date(r['trade_date'])] = float(r['close'])
+
+    dates = sorted(merged)[-600:]
+    closes = [merged[d] for d in dates]
+    ma5 = []
+    for i in range(len(dates)):
+        if i < 4:
+            ma5.append(None)
+        else:
+            ma5.append(round(sum(closes[i - 4:i + 1]) / 5, 2))
+
+    return jsonify({'ok': True, 'key': key, 'name': name, 'dates': dates, 'ma5': ma5})
+
+
 @app.route('/api/stock_sr_levels')
 def api_get_stock_sr_levels():
-    """读取某只股票最新 trade_date 行保存的压力位/支撑位。"""
+    """读取某只股票保存在 stock_line_t 中的压力位/支撑位/趋势线。"""
     code = _normalize_sr_code(request.args.get('code'))
     if not code:
         return jsonify({'ok': False, 'error': 'code 必填且须为 6 位数字'}), 400
 
     ts_code = _resolve_sr_ts_code(code)
     if not ts_code:
-        return jsonify({'ok': True, 'trade_date': None, 'resistance': [], 'support': []})
+        return jsonify({'ok': True, 'resistance': [], 'support': [], 'trend_lines': []})
 
     rows = query_db("""
-        SELECT trade_date, resistance_levels, support_levels
-        FROM stock_daily_t
+        SELECT resistance_levels, support_levels, trend_lines
+        FROM stock_line_t
         WHERE ts_code = %s
-        ORDER BY trade_date DESC
         LIMIT 1
     """, (ts_code,))
     if rows is None:
         return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     if not rows:
-        return jsonify({'ok': True, 'trade_date': None, 'resistance': [], 'support': []})
+        return jsonify({'ok': True, 'resistance': [], 'support': [], 'trend_lines': []})
 
     row = rows[0]
     return jsonify({
         'ok': True,
-        'trade_date': _fmt_date(row['trade_date']),
         'resistance': _parse_sr_levels(row['resistance_levels']),
         'support': _parse_sr_levels(row['support_levels']),
+        'trend_lines': _parse_trend_lines(row['trend_lines']),
     })
 
 
 @app.route('/api/stock_sr_levels', methods=['POST'])
 def api_save_stock_sr_levels():
-    """保存用户拖动后的压力位/支撑位到该股票最新 trade_date 行。"""
+    """保存用户调整后的压力位、支撑位与趋势线到 stock_line_t（按股票代码唯一）。"""
     data = request.get_json(silent=True) or {}
     code = _normalize_sr_code(data.get('code'))
     if not code:
@@ -2876,9 +2945,39 @@ def api_save_stock_sr_levels():
             out.append(round(f, 2))
         return out
 
+    def to_trends(value):
+        if value is None:
+            return []
+        if not isinstance(value, list) or len(value) > 10:
+            raise ValueError('trend_lines 须为不超过 10 个元素的数组')
+        out = []
+        for item in value:
+            if not isinstance(item, dict):
+                raise ValueError('trend_lines 元素须为 {s:[日期,价格],e:[日期,价格]}')
+            pts = []
+            for key in ('s', 'e'):
+                p = item.get(key)
+                if not (isinstance(p, list) and len(p) == 2):
+                    raise ValueError('trend_lines 元素须为 {s:[日期,价格],e:[日期,价格]}')
+                d = str(p[0]).strip()
+                try:
+                    datetime.strptime(d, '%Y-%m-%d')
+                except ValueError:
+                    raise ValueError('趋势线日期须为 YYYY-MM-DD')
+                try:
+                    f = float(p[1])
+                except (TypeError, ValueError):
+                    raise ValueError('趋势线价格须为数字')
+                if not math.isfinite(f) or f <= 0:
+                    raise ValueError('趋势线价格须为大于0的数字')
+                pts.append([d, round(f, 2)])
+            out.append({'s': pts[0], 'e': pts[1]})
+        return out
+
     try:
         resistance = to_levels(data.get('resistance'))
         support = to_levels(data.get('support'))
+        trend_lines = to_trends(data.get('trend_lines'))
     except (TypeError, ValueError) as e:
         return jsonify({'ok': False, 'error': str(e)}), 400
 
@@ -2893,19 +2992,19 @@ def api_save_stock_sr_levels():
     try:
         with conn.cursor() as cur:
             cur.execute("""
-                UPDATE stock_daily_t
-                SET resistance_levels = %s, support_levels = %s
-                WHERE ts_code = %s
-                ORDER BY trade_date DESC
-                LIMIT 1
+                INSERT INTO stock_line_t (ts_code, resistance_levels, support_levels, trend_lines)
+                VALUES (%s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE
+                    resistance_levels = VALUES(resistance_levels),
+                    support_levels = VALUES(support_levels),
+                    trend_lines = VALUES(trend_lines)
             """, (
+                ts_code,
                 json.dumps(resistance, separators=(',', ':')),
                 json.dumps(support, separators=(',', ':')),
-                ts_code,
+                json.dumps(trend_lines, separators=(',', ':')),
             ))
             conn.commit()
-            if cur.rowcount == 0:
-                app.logger.warning('stock_sr_levels: %s 最新行更新 0 条，跳过保存', ts_code)
         return jsonify({'ok': True})
     except Exception as e:
         app.logger.warning('stock_sr_levels 保存失败: %s', e)
@@ -3803,10 +3902,12 @@ def _monitor_build_rule(rule_type, raw_params):
     if rule_type in ('break_resistance', 'break_support'):
         n = _monitor_pos_number(raw_params, 'n', '成交量统计天数', integer=True)
         m = _monitor_pos_number(raw_params, 'm', '成交量放大倍数')
+        pct = _monitor_pos_number(raw_params, 'pct', '涨跌幅条件')
         name = '压力位' if rule_type == 'break_resistance' else '支撑位'
         verb = '突破' if rule_type == 'break_resistance' else '跌破'
-        content = f'放量{verb}{name}：成交量≥前{n}日均量的{m:g}倍'
-        return {'n': n, 'm': m}, content
+        pct_word = '涨幅' if rule_type == 'break_resistance' else '跌幅'
+        content = f'放量{verb}{name}：成交量≥前{n}日均量的{m:g}倍 或 {pct_word}超{pct:g}%'
+        return {'n': n, 'm': m, 'pct': pct}, content
     if rule_type == 'pct_change':
         up = _monitor_pos_number(raw_params, 'up', '上涨幅度')
         down = _monitor_pos_number(raw_params, 'down', '下跌幅度')

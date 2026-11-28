@@ -10,6 +10,9 @@
 <script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
 <script src="/static/monitor_alert.js"></script>
 <script src="/static/add_to_pool.js"></script>
+<link rel="stylesheet" href="/static/kline_modal.css">
+<script src="/static/kline_chart.js"></script>
+<script src="/static/kline_modal.js"></script>
 <style>
   * { box-sizing: border-box; }
   body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; margin: 24px; background: #f7f8fa; color: #222; }
@@ -57,34 +60,22 @@
   .op-edit { background: #e8f0fe; color: #1a73e8; }
   .op-del { background: #fdecea; color: #d93025; margin-left: 6px; }
   .op-btn:hover { filter: brightness(.95); }
-  /* K线浮层 */
-  .kline-loading { text-align: center; padding: 40px; color: #888; font-size: 14px; }
-  .kline-modal { position: fixed; inset: 0; z-index: 2000; display: none;
-                 align-items: center; justify-content: center; }
-  .kline-modal-mask { position: absolute; inset: 0; background: rgba(0,0,0,.65); }
-  .kline-modal-card { position: relative; background: #0b0f14; border: 1px solid #2a323d;
-                      border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.6);
-                      width: min(1100px, 92vw); height: min(660px, 84vh);
-                      display: flex; flex-direction: column; overflow: hidden;
-                      animation: klinePop .18s ease-out; }
-  @keyframes klinePop { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: scale(1); } }
-  .kline-modal-head { display: flex; align-items: center; justify-content: space-between;
-                      padding: 10px 14px; border-bottom: 1px solid #1e252f; }
-  .kline-modal-title { color: #e6e9ef; font-size: 14px; font-weight: 600; }
-  .kline-modal-actions { display: flex; align-items: center; gap: 10px; }
-  .kline-modal-sr { background: #1b2430; border: 1px solid #2f3a48; color: #c9d4e3; font-size: 12px;
-                    padding: 2px 8px; border-radius: 4px; cursor: pointer; line-height: 18px; }
-  .kline-modal-sr:hover { background: #243141; color: #fff; }
-  .kline-modal-sr.added { color: #34c759; }
-  .kline-modal-fs { background: none; border: none; color: #9aa4b2; font-size: 17px;
-                    cursor: pointer; padding: 0 4px; }
-  .kline-modal-fs:hover { color: #fff; }
-  .kline-modal-close { background: none; border: none; color: #9aa4b2; font-size: 22px;
-                       line-height: 1; cursor: pointer; padding: 0 4px; }
-  .kline-modal-close:hover { color: #fff; }
-  .kline-modal-card.is-full { width: 100vw; height: 100vh; border-radius: 0; border: none; }
-  .kline-modal-body { flex: 1; position: relative; min-height: 0; }
-  .kline-box { width: 100%; height: 100%; }
+  /* 删除规则确认弹框（页面中央浮层） */
+  .confirm-mask { position: fixed; inset: 0; z-index: 4000; display: none;
+                  align-items: center; justify-content: center; background: rgba(0,0,0,.45); }
+  .confirm-mask.show { display: flex; }
+  .confirm-card { width: min(380px, calc(100vw - 40px)); background: #fff; border-radius: 10px;
+                  box-shadow: 0 12px 40px rgba(0,0,0,.25); padding: 20px 22px 16px;
+                  animation: confirmPop .16s ease-out; }
+  @keyframes confirmPop { from { opacity: 0; transform: scale(.95); } to { opacity: 1; transform: scale(1); } }
+  .confirm-title { font-size: 16px; font-weight: 600; color: #1f2430; margin-bottom: 10px; }
+  .confirm-msg { font-size: 13px; color: #555; line-height: 1.7; margin-bottom: 18px; }
+  .confirm-actions { display: flex; justify-content: flex-end; gap: 10px; }
+  .confirm-actions button { padding: 6px 18px; border-radius: 6px; font-size: 13px; cursor: pointer;
+                            font-family: inherit; border: 1px solid #d0d7de; background: #fff; color: #333; }
+  .confirm-actions button:hover { background: #f2f4f7; }
+  .confirm-actions button.danger { background: #d93025; border-color: #d93025; color: #fff; }
+  .confirm-actions button.danger:hover { background: #b7271d; }
 </style>
 </head>
 <body>
@@ -168,20 +159,15 @@
   </table>
 </div>
 
-<!-- K线浮层 -->
-<div class="kline-modal" id="klineModal">
-  <div class="kline-modal-mask" data-close-kline></div>
-  <div class="kline-modal-card">
-    <div class="kline-modal-head">
-      <span class="kline-modal-title" id="klineModalTitle">K线</span>
-      <div class="kline-modal-actions">
-        <button class="kline-modal-sr" type="button" id="addToPoolBtn" title="加入我的股票池">+我的股票池</button>
-        <button class="kline-modal-sr" type="button" id="monitorAlertBtn" title="设置监控预警">+监控</button>
-        <button class="kline-modal-fs" type="button" title="全屏">⛶</button>
-        <button class="kline-modal-close" type="button" data-close-kline title="关闭">×</button>
-      </div>
+<!-- 删除规则确认弹框 -->
+<div class="confirm-mask" id="confirmMask">
+  <div class="confirm-card" role="dialog" aria-modal="true">
+    <div class="confirm-title" id="confirmTitle">删除监控规则</div>
+    <div class="confirm-msg" id="confirmMsg">确定删除该监控规则？删除后不可恢复。</div>
+    <div class="confirm-actions">
+      <button type="button" id="confirmCancel">取消</button>
+      <button type="button" class="danger" id="confirmOk">删除</button>
     </div>
-    <div class="kline-modal-body" id="klineModalBody"></div>
   </div>
 </div>
 
@@ -245,7 +231,24 @@ function loadLogs() {
 document.getElementById('logBody').addEventListener('click', function (e) {
   var tr = e.target.closest('tr.data-row');
   if (!tr) return;
-  openKline(tr.dataset.code, tr.dataset.name);
+  // 统一使用共享 K 线浮层组件，与其它页面样式/功能一致
+  var rows = Array.prototype.slice.call(document.querySelectorAll('#logBody tr.data-row'));
+  var idx = rows.indexOf(tr);
+  function go(i) {
+    if (i < 0 || i >= rows.length) return;
+    var r = rows[i];
+    KlineModal.open({
+      code: r.dataset.code,
+      name: r.dataset.name,
+      nav: {
+        prev: function () { go(i - 1); },
+        next: function () { go(i + 1); },
+        prevDisabled: i <= 0,
+        nextDisabled: i >= rows.length - 1
+      }
+    });
+  }
+  go(idx);
 });
 
 // ---------------- 监控规则 ----------------
@@ -282,6 +285,33 @@ function loadRules() {
     });
 }
 
+// 页面中央浮层确认框（替代原生 confirm）
+function confirmDialog(message, title, okText) {
+  return new Promise(function (resolve) {
+    var mask = document.getElementById('confirmMask');
+    var okBtn = document.getElementById('confirmOk');
+    var cancelBtn = document.getElementById('confirmCancel');
+    document.getElementById('confirmTitle').textContent = title || '删除监控规则';
+    document.getElementById('confirmMsg').textContent = message || '确定删除该监控规则？删除后不可恢复。';
+    okBtn.textContent = okText || '删除';
+    mask.classList.add('show');
+
+    function close(val) {
+      mask.classList.remove('show');
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      mask.onclick = null;
+      document.removeEventListener('keydown', onKey);
+      resolve(val);
+    }
+    function onKey(ev) { if (ev.key === 'Escape') close(false); }
+    okBtn.onclick = function () { close(true); };
+    cancelBtn.onclick = function () { close(false); };
+    mask.onclick = function (ev) { if (ev.target === mask) close(false); };
+    document.addEventListener('keydown', onKey);
+  });
+}
+
 document.getElementById('ruleBody').addEventListener('click', function (e) {
   var btn = e.target.closest('button[data-act]');
   if (!btn) return;
@@ -299,324 +329,21 @@ document.getElementById('ruleBody').addEventListener('click', function (e) {
     return;
   }
   if (btn.dataset.act === 'del') {
-    if (!confirm('确定删除该监控规则？')) return;
-    fetch('/api/monitor/rules/' + id, { method: 'DELETE' })
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-      .then(function (res) {
-        if (!res.ok || !res.d.ok) throw new Error((res.d && res.d.error) || '删除失败');
-        loadRules();
-        loadLogs();
-      })
-      .catch(function (err) { alert(err.message || '删除失败'); });
-  }
-});
-
-// ---------------- K线浮层 ----------------
-const klineModal = document.getElementById('klineModal');
-const klineModalBody = document.getElementById('klineModalBody');
-const klineModalTitle = document.getElementById('klineModalTitle');
-let _klineCode = null, _klineName = '';
-let _klineDate = '';   // 当前浮层最新交易日（加入股票池用）
-
-document.getElementById('monitorAlertBtn').addEventListener('click', function () {
-  if (!_klineCode || !window.MonitorAlert) return;
-  MonitorAlert.open({ ts_code: _klineCode, stock_name: _klineName });
-});
-
-// 右上角：加入我的股票池
-document.getElementById('addToPoolBtn').addEventListener('click', function () {
-  if (!_klineCode || !window.AddToPool) return;
-  AddToPool.add({ ts_code: _klineCode, stock_name: _klineName,
-                  trade_date: _klineDate, button: this });
-});
-
-function closeKline() {
-  var card = document.querySelector('.kline-modal-card');
-  if (card) card.classList.remove('is-full');
-  var fsb = document.querySelector('.kline-modal-fs');
-  if (fsb) { fsb.textContent = '⛶'; fsb.title = '全屏'; }
-  if (klineModalBody._echart) { try { klineModalBody._echart.dispose(); } catch (e) {} klineModalBody._echart = null; }
-  if (klineModalBody._resizeHandler) {
-    window.removeEventListener('resize', klineModalBody._resizeHandler);
-    klineModalBody._resizeHandler = null;
-  }
-  klineModalBody.style.display = '';
-  klineModalBody.style.alignItems = '';
-  klineModalBody.style.justifyContent = '';
-  klineModalBody.innerHTML = '';
-  klineModal.style.display = 'none';
-  _klineCode = null;
-}
-
-klineModal.addEventListener('click', function (e) {
-  if (e.target.closest('[data-close-kline]')) closeKline();
-});
-
-async function openKline(code, name) {
-  closeKline();
-  _klineCode = code;
-  _klineName = name || '';
-  if (window.AddToPool) AddToPool.reset();
-  klineModalTitle.textContent = (name ? name + ' ' : '') + code + ' 近400日K线';
-  klineModalBody.innerHTML = '<div class="kline-loading">加载K线数据中…</div>';
-  klineModal.style.display = 'flex';
-  try {
-    const d = await fetch('/api/kline?code=' + encodeURIComponent(code)).then(function (r) { return r.json(); });
-    if (_klineCode !== code) return;
-    if (d.error) { klineModalBody.innerHTML = '<div class="kline-loading">' + esc(d.error) + '</div>'; return; }
-    _klineDate = (d.klines && d.klines.length) ? d.klines[d.klines.length - 1].date : '';
-    const sr = await fetch('/api/stock_sr_levels?code=' + encodeURIComponent(code))
-      .then(function (r) { return r.json(); }).catch(function () { return null; });
-    if (_klineCode !== code) return;
-    klineModalBody.innerHTML = '<div class="kline-box"></div>';
-    renderKline(klineModalBody.firstElementChild, d, code, d.stock_name || name, sr);
-    setTimeout(function () { if (klineModalBody._echart) klineModalBody._echart.resize(); }, 30);
-  } catch (e) {
-    klineModalBody.innerHTML = '<div class="kline-loading">K线数据加载失败: ' + esc(e.message || e) + '</div>';
-  }
-}
-
-// 全屏：整张图等比例缩放
-(function () {
-  var btn = document.querySelector('.kline-modal-fs');
-  if (!btn) return;
-  var box = null, baseW = 0, baseH = 0;
-  function applyScale() {
-    var card = klineModal.querySelector('.kline-modal-card');
-    if (!box || !card || !card.classList.contains('is-full')) return;
-    var head = klineModal.querySelector('.kline-modal-head');
-    var hh = head ? head.getBoundingClientRect().height : 0;
-    var s = Math.min(window.innerWidth / baseW, (window.innerHeight - hh) / baseH);
-    box.style.transform = 'scale(' + s + ')';
-    if (klineModalBody._echart) klineModalBody._echart.resize();
-  }
-  btn.addEventListener('click', function () {
-    var card = klineModal.querySelector('.kline-modal-card');
-    var full = card.classList.toggle('is-full');
-    btn.textContent = full ? '❐' : '⛶';
-    btn.title = full ? '退出全屏' : '全屏';
-    if (full) {
-      box = klineModalBody.firstElementChild;
-      if (!box) return;
-      baseW = box.clientWidth || 1000;
-      baseH = box.clientHeight || 600;
-      box.style.width = baseW + 'px';
-      box.style.height = baseH + 'px';
-      box.style.transformOrigin = 'center center';
-      klineModalBody.style.display = 'flex';
-      klineModalBody.style.alignItems = 'center';
-      klineModalBody.style.justifyContent = 'center';
-      applyScale();
-    } else {
-      if (box) {
-        box.style.transform = '';
-        box.style.width = '';
-        box.style.height = '';
-        box.style.transformOrigin = '';
-      }
-      klineModalBody.style.display = '';
-      klineModalBody.style.alignItems = '';
-      klineModalBody.style.justifyContent = '';
-      if (klineModalBody._echart) klineModalBody._echart.resize();
-    }
-  });
-  window.addEventListener('resize', applyScale);
-})();
-
-// K线渲染：MA5/MA30 + 策略选中标记 + 已保存压力/支撑位（只读）
-function renderKline(container, d, code, stockName, srLevels) {
-  const rows = (d.klines || []).map(function (k, i) {
-    return Object.assign({}, k, {
-      vol: d.vols ? d.vols[i] : null,
-      amount: d.amounts ? d.amounts[i] : null,   // 千元
+    confirmDialog('确定删除该监控规则？删除后不可恢复。').then(function (ok) {
+      if (!ok) return;
+      fetch('/api/monitor/rules/' + id, { method: 'DELETE' })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          if (!res.ok || !res.d.ok) throw new Error((res.d && res.d.error) || '删除失败');
+          loadRules();
+          loadLogs();
+        })
+        .catch(function (err) { alert(err.message || '删除失败'); });
     });
-  });
-  if (!rows.length) return;
-  const dates = rows.map(function (k) { return k.date; });
-  const candle = rows.map(function (k) { return k.ohlc; });
-
-  function calcMA(period) {
-    return candle.map(function (k, i) {
-      if (i < period - 1) return null;
-      var sum = 0;
-      for (var j = 0; j < period; j++) {
-        var cj = candle[i - j];
-        if (!cj || cj[1] == null) return null;
-        sum += cj[1];
-      }
-      return +(sum / period).toFixed(3);
-    });
+    return;
   }
-  const ma5 = calcMA(5), ma30 = calcMA(30);
-  const startDate = dates.length ? dates[0] : null;
-  const winMarks = startDate ? (d.marks || []).filter(function (m) { return m.date >= startDate; }) : (d.marks || []);
-  const markMap = {};
-  winMarks.forEach(function (m) { markMap[m.date] = m.strategy; });
+});
 
-  const amountBars = rows.map(function (k) {
-    var up = k.ohlc[1] >= k.ohlc[0];
-    return { value: k.amount, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
-  });
-
-  // 400日最高/最低点标注：向左箭头 + 交易日与价格
-  const extremeMarks = (function () {
-    var hi = -1, lo = -1;
-    rows.forEach(function (k, i) {
-      var h = k.ohlc && k.ohlc[3], l = k.ohlc && k.ohlc[2];
-      if (h == null || l == null) return;
-      if (hi < 0 || h > rows[hi].ohlc[3]) hi = i;
-      if (lo < 0 || l < rows[lo].ohlc[2]) lo = i;
-    });
-    var mk = function (idx, price, dy) {
-      var nearRight = idx >= dates.length - 8;   // 靠近右边界时标注放左侧，避免超出画布
-      return {
-        coord: [dates[idx], price],
-        symbol: 'arrow', symbolSize: 8,
-        symbolRotate: nearRight ? 90 : 270,
-        symbolOffset: [nearRight ? -10 : 10, dy],
-        itemStyle: { color: '#cfd8e3' },
-        label: { show: true, position: nearRight ? 'left' : 'right', color: '#cfd8e3',
-                 fontSize: 10, formatter: dates[idx] + '  ' + price.toFixed(2) }
-      };
-    };
-    var out = [];
-    if (hi >= 0) out.push(mk(hi, rows[hi].ohlc[3], -4));
-    if (lo >= 0) out.push(mk(lo, rows[lo].ohlc[2], 4));
-    return out;
-  })();
-
-  // 左上角基础指标：总市值 / TTM PE（stock_daily_basic_info_t）
-  const basicTxt = (function () {
-    const b = d.basic || {};
-    const mv = (b.total_mv_yi != null) ? Number(b.total_mv_yi).toFixed(2) + '亿元' : '—';
-    const pe = (b.pe_ttm != null && isFinite(b.pe_ttm)) ? Number(b.pe_ttm).toFixed(2) : '—';
-    return '总市值 ' + mv + '　TTM PE ' + pe;
-  })();
-
-  // 左上角标题行：股票名称/代码/区间 + 总市值 + TTM PE + MA5 + MA30 平铺
-  let maIdx = ma5.length - 1;
-  const maValText = function (arr) {
-    const v = (maIdx >= 0 && maIdx < arr.length) ? arr[maIdx] : null;
-    if (v == null) return '—';
-    const prev = maIdx > 0 ? arr[maIdx - 1] : null;
-    const arrow = prev == null ? '' : (v > prev ? ' ↑' : (v < prev ? ' ↓' : ''));
-    return v.toFixed(2) + arrow;
-  };
-  const titleText = function () {
-    return (stockName || '') + ' ' + code + ' 近' + rows.length + '日K线　　' + basicTxt +
-           '　　{ma5|MA5: ' + maValText(ma5) + '}　　{ma30|MA30: ' + maValText(ma30) + '}';
-  };
-
-  const chart = echarts.init(container, 'dark');
-  chart.setOption({
-    animation: false,
-    backgroundColor: '#000',
-    title: { text: titleText(), left: 10, top: 4,
-             textStyle: { fontSize: 12, color: '#9aa4b2',
-                          rich: { ma5: { color: '#ffffff', fontSize: 12 },
-                                  ma30: { color: '#f5c542', fontSize: 12 } } } },
-    grid: [
-      { left: 62, right: 24, top: 36, height: '55%' },
-      { left: 62, right: 24, top: '72%', height: '16%' }
-    ],
-    tooltip: {
-      trigger: 'axis', axisPointer: { type: 'cross' },
-      formatter: function (params) {
-        if (!params || !params.length) return '';
-        var date = params[0].axisValue;
-        var k = rows.find(function (x) { return x.date === date; });
-        if (!k) return date;
-        var o = k.ohlc[0], c = k.ohlc[1], lo = k.ohlc[2], hi = k.ohlc[3];
-        var pct = k.pct_chg;
-        var pctColor = pct == null ? '#888' : (pct > 0 ? '#d93025' : (pct < 0 ? '#0f9d58' : '#888'));
-        var pctTxt = pct == null ? '—' : (pct > 0 ? '+' : '') + pct.toFixed(2) + '%';
-        var amtYi = (k.amount == null) ? null : (k.amount / 100000);   // 千元 → 亿元
-        var amtTxt = (amtYi == null) ? '—' : amtYi.toFixed(2) + ' 亿';
-        var html = '<b>' + date + '</b><br/>开 ' + o + '　收 ' + c + '<br/>低 ' + lo + '　高 ' + hi +
-                   '<br/>涨跌 <span style="color:' + pctColor + '">' + pctTxt + '</span>' +
-                   '<br/>成交额 ' + amtTxt;
-        if (markMap[date]) html += '<br/><span style="color:#f5a623">★ 策略选中: ' + markMap[date] + '</span>';
-        return html;
-      }
-    },
-    xAxis: [
-      { type: 'category', data: dates, gridIndex: 0, boundaryGap: true,
-        axisLine: { onZero: false }, splitLine: { show: false }, axisLabel: { show: false } },
-      { type: 'category', data: dates, gridIndex: 1, boundaryGap: true, axisLabel: { fontSize: 10 } }
-    ],
-    yAxis: [
-      { scale: true, gridIndex: 0 },
-      { scale: true, gridIndex: 1, splitNumber: 2,
-        axisLabel: { formatter: function (v) { return (v / 100000).toFixed(1) + '亿'; } } }
-    ],
-    dataZoom: [
-      { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },
-      { type: 'slider', xAxisIndex: [0, 1], top: '90%', height: 14, start: 0, end: 100 }
-    ],
-    series: [
-      { name: '日K', type: 'candlestick', data: candle, xAxisIndex: 0, yAxisIndex: 0,
-        itemStyle: { color: '#d93025', color0: '#0f9d58', borderColor: '#d93025', borderColor0: '#0f9d58' },
-        markPoint: {
-          symbol: 'triangle', symbolSize: 12, symbolRotate: 180, symbolOffset: [0, -34],
-          itemStyle: { color: '#f5a623' },
-          label: { show: true, position: 'top', color: '#f5a623', fontSize: 9, formatter: '{b}' },
-          silent: true,
-          data: winMarks.map(function (m) {
-            var i = rows.findIndex(function (r) { return r.date === m.date; });
-            return (i >= 0 && candle[i]) ? { coord: [m.date, candle[i][3]], name: m.strategy } : null;
-          }).filter(Boolean).concat(extremeMarks)
-        },
-        markLine: (function () {
-          var res = (srLevels && Array.isArray(srLevels.resistance)) ? srLevels.resistance : [];
-          var sup = (srLevels && Array.isArray(srLevels.support)) ? srLevels.support : [];
-          var data = [];
-          res.forEach(function (y) {
-            data.push({ yAxis: y, symbol: 'none', silent: true,
-                        lineStyle: { color: '#e11d48', type: 'solid', width: 1.6 },
-                        label: { formatter: '压力 ' + y.toFixed(2), color: '#e11d48', fontSize: 9,
-                                 position: 'insideEndTop' } });
-          });
-          sup.forEach(function (y) {
-            data.push({ yAxis: y, symbol: 'none', silent: true,
-                        lineStyle: { color: '#2f81f7', type: 'solid', width: 1.6 },
-                        label: { formatter: '支撑 ' + y.toFixed(2), color: '#2f81f7', fontSize: 9,
-                                 position: 'insideEndBottom' } });
-          });
-          return { symbol: ['none', 'none'], data: data };
-        })()
-      },
-      { name: 'MA5', type: 'line', data: ma5, xAxisIndex: 0, yAxisIndex: 0,
-        showSymbol: false, smooth: true, z: 3,
-        lineStyle: { width: 1, color: '#ffffff' }, itemStyle: { color: '#ffffff' } },
-      { name: 'MA30', type: 'line', data: ma30, xAxisIndex: 0, yAxisIndex: 0,
-        showSymbol: false, smooth: true, z: 3,
-        lineStyle: { width: 1, color: '#f5c542' }, itemStyle: { color: '#f5c542' } },
-      { name: '成交额', type: 'bar', data: amountBars, xAxisIndex: 1, yAxisIndex: 1, barWidth: '70%' }
-    ]
-  }, true);
-
-  // 十字光标移动时同步左上角均线数值
-  chart.on('updateAxisPointer', function (ev) {
-    var info = (ev.axesInfo || []).find(function (a) { return a.axisDim === 'x'; });
-    if (!info) return;
-    var i = (typeof info.value === 'number') ? info.value : dates.indexOf(info.value);
-    if (i == null || i < 0 || i >= ma5.length || i === maIdx) return;
-    maIdx = i;
-    chart.setOption({ title: { text: titleText() } });
-  });
-  chart.getZr().on('globalout', function () {
-    if (maIdx === ma5.length - 1) return;
-    maIdx = ma5.length - 1;
-    chart.setOption({ title: { text: titleText() } });
-  });
-
-  var resizeHandler = function () { chart.resize(); };
-  window.addEventListener('resize', resizeHandler);
-  klineModalBody._echart = chart;
-  klineModalBody._resizeHandler = resizeHandler;
-}
-
-// ---------------- 初始化 ----------------
 loadLogs();
 loadRules();
 </script>

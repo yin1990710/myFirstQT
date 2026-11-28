@@ -6,8 +6,8 @@
 是否触发预警；触发后写入 stock_monitor_log_t（同一规则同一交易日只记录一次）。
 
 规则类型（rule_type）：
-  - break_resistance：放量突破压力位（成交量≥前N日均量的M倍 且 收盘价上穿压力位）
-  - break_support   ：放量跌破支撑位（成交量≥前N日均量的M倍 且 收盘价下穿支撑位）
+  - break_resistance：放量突破压力位（收盘价上穿压力位 且（成交量≥前N日均量的M倍 或 涨幅≥X%））
+  - break_support   ：放量跌破支撑位（收盘价下穿支撑位 且（成交量≥前N日均量的M倍 或 跌幅≥X%））
   - pct_change      ：涨跌幅异动（涨幅≥N% 或 跌幅≥M%）
   - price_break     ：放量突破固定价格（收盘价>设定价格 且 涨幅>设定涨幅）
 
@@ -68,14 +68,13 @@ def parse_levels(text):
 
 
 def load_latest_levels(cur, ts_code):
-    """取该股票最近一次保存的压力位/支撑位（跳过空记录）。"""
+    """取该股票保存在 stock_line_t 中的压力位/支撑位（跳过空记录）。"""
     cur.execute("""
         SELECT resistance_levels, support_levels
-        FROM stock_daily_t
+        FROM stock_line_t
         WHERE ts_code = %s
           AND ((resistance_levels IS NOT NULL AND resistance_levels NOT IN ('', '[]'))
             OR (support_levels IS NOT NULL AND support_levels NOT IN ('', '[]')))
-        ORDER BY trade_date DESC
         LIMIT 1
     """, (ts_code,))
     row = cur.fetchone() or {}
@@ -120,28 +119,42 @@ def evaluate_rule(rule, rows, resistance, support, trade_date):
     if rule_type in ('break_resistance', 'break_support'):
         n = int(params.get('n') or 0)
         m = float(params.get('m') or 0)
-        if n <= 0 or m <= 0 or vol is None or len(rows) <= n:
-            return False, ''
-        hist = [r.get('vol') for r in rows[1:1 + n] if r.get('vol') is not None]
-        if len(hist) < n:
-            return False, ''
-        avg_vol = sum(hist) / n
-        if avg_vol <= 0 or vol < avg_vol * m:
+        pct_th = float(params.get('pct') or 0)
+        # 条件一：放量（成交量≥前N日均量的M倍）
+        vol_ok, vol_txt = False, ''
+        if n > 0 and m > 0 and vol is not None and len(rows) > n:
+            hist = [r.get('vol') for r in rows[1:1 + n] if r.get('vol') is not None]
+            if len(hist) >= n:
+                avg_vol = sum(hist) / n
+                if avg_vol > 0 and vol >= avg_vol * m:
+                    vol_ok = True
+                    vol_txt = f'成交量≥前{n}日均量的{m:g}倍（{vol / avg_vol:.2f}倍，均量{avg_vol:.0f}）'
+        # 条件二：涨跌幅（突破看涨幅，跌破看跌幅）
+        pct_ok, pct_txt = False, ''
+        if pct_th > 0 and pct is not None:
+            if rule_type == 'break_resistance' and pct >= pct_th:
+                pct_ok = True
+                pct_txt = f'涨幅{pct:.2f}%≥{pct_th:g}%'
+            elif rule_type == 'break_support' and pct <= -pct_th:
+                pct_ok = True
+                pct_txt = f'跌幅{abs(pct):.2f}%≥{pct_th:g}%'
+        # 两个条件满足其一即可
+        if not (vol_ok or pct_ok):
             return False, ''
         if prev_close is None:
             return False, ''
-        vol_txt = f'成交量≥前{n}日均量的{m:g}倍（{vol / avg_vol:.2f}倍，均量{avg_vol:.0f}）'
+        cond_txt = '且'.join([t for t in (vol_txt, pct_txt) if t])
         if rule_type == 'break_resistance':
             crossed = [lv for lv in resistance if prev_close < lv < close]
             if not crossed:
                 return False, ''
             level = max(crossed)
-            return True, f'收盘{close:.2f}突破压力位{level:.2f}，{vol_txt}'
+            return True, f'收盘{close:.2f}突破压力位{level:.2f}，{cond_txt}'
         crossed = [lv for lv in support if close < lv < prev_close]
         if not crossed:
             return False, ''
         level = min(crossed)
-        return True, f'收盘{close:.2f}跌破支撑位{level:.2f}，{vol_txt}'
+        return True, f'收盘{close:.2f}跌破支撑位{level:.2f}，{cond_txt}'
 
     if rule_type == 'pct_change':
         if pct is None:

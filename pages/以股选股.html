@@ -296,6 +296,7 @@ function renderStocks(d, args) {
         <span class="name">${s.stock_name || ''}</span>
         <button class="sr-btn" onclick="event.stopPropagation(); addSr(${i}, 'res')" title="新增压力线">+ 压力</button>
         <button class="sr-btn" onclick="event.stopPropagation(); addSr(${i}, 'sup')" title="新增支撑线">+ 支撑</button>
+        <button class="sr-btn" onclick="event.stopPropagation(); beginTrend(${i})" title="新增趋势线">+趋势</button>
         <button class="toggle-btn" onclick="event.stopPropagation(); toggleChart(${i}, '${s.ts_code}', '${startDate || ''}', '${endDate || ''}')">展开K线图</button>
       </div>
       <div class="chart-container" id="chart_container_${i}">
@@ -335,6 +336,12 @@ function loadKline(idx, code, start, end) {
     document.getElementById('chart_' + idx).innerHTML =
       `<div style="padding:20px;color:#d93025;text-align:center;">加载失败: ${err}</div>`;
   });
+}
+
+function beginTrend(idx){
+  // 进入趋势线绘制模式（在K线区域点两次成线）
+  const c = _charts[idx];
+  if (c && c.__trendBegin) c.__trendBegin();
 }
 
 function addSr(idx, kind){

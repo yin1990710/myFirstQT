@@ -110,6 +110,10 @@
                     padding: 2px 8px; border-radius: 4px; cursor: pointer; line-height: 18px; }
   .kline-modal-sr:hover { background: #243141; color: #fff; }
   .kline-modal-sr.added { color: #34c759; }
+  /* 叠加指数 MA5 按钮 */
+  .kline-idx-btn { font-size: 11px; padding: 2px 6px; }
+  .kline-idx-btn.active { background: #243141; border-color: #4b5a6d; color: #fff;
+                          box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); }
   .kline-modal-fs { background: none; border: none; color: #9aa4b2; font-size: 17px;
                     line-height: 1; cursor: pointer; padding: 0 4px; }
   .kline-modal-fs:hover { color: #fff; }
@@ -226,10 +230,14 @@
     <div class="kline-modal-head">
       <span class="kline-modal-title" id="klineModalTitle">K线</span>
       <div class="kline-modal-actions">
+        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="kc50" title="叠加科创50 MA5">科创50MA5</button>
+        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="zzqz" title="叠加中证全指 MA5">中证全指MA5</button>
+        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="cyb" title="叠加创业板指数 MA5">创业板MA5</button>
         <button class="kline-modal-sr" type="button" id="addToPoolBtn" title="加入我的股票池">+我的股票池</button>
         <button class="kline-modal-sr" type="button" id="monitorAlertBtn" title="设置监控预警">+监控</button>
         <button class="kline-modal-sr" type="button" data-sr-add="res" title="新增压力线">+ 压力</button>
         <button class="kline-modal-sr" type="button" data-sr-add="sup" title="新增支撑线">+ 支撑</button>
+        <button class="kline-modal-sr" type="button" data-trend-add="1" title="新增趋势线">+趋势</button>
         <button class="kline-modal-fs" type="button" title="全屏">⛶</button>
         <button class="kline-modal-close" type="button" data-close-kline title="关闭">×</button>
       </div>
@@ -517,10 +525,11 @@ function saveSrLevels(){
       else if (color === '#2f81f7') support.push(+v.toFixed(2));
     });
     // 即使两条线都被删光也要保存空数组，否则下次打开被删的线会重新出现
+    const trendLines = (typeof chart.__trendLines === 'function') ? chart.__trendLines() : [];
     fetch('/api/stock_sr_levels', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code, resistance, support })
+      body: JSON.stringify({ code, resistance, support, trend_lines: trendLines })
     }).then(r => { if (!r.ok) console.warn('[sr-levels] 保存失败 HTTP ' + r.status); })
       .catch(err => console.warn('[sr-levels] 保存失败', err));
   } catch (err) {
@@ -533,6 +542,13 @@ function closeKlineModal(){
   saveSrLevels();
   var __card = document.querySelector('.kline-modal-card');
   if (__card) __card.classList.remove('is-full');
+  // 退出全屏时清掉缩放/尺寸样式，避免下次打开位置异常
+  klineModalBody.style.transform = '';
+  klineModalBody.style.width = '';
+  klineModalBody.style.height = '';
+  klineModalBody.style.flex = '';
+  klineModalBody.style.margin = '';
+  klineModalBody.style.transformOrigin = '';
   var __fsb = document.querySelector('.kline-modal-fs');
   if (__fsb) { __fsb.textContent = '⛶'; __fsb.title = '全屏'; }
   if (_klineModalCode && _klineCharts[_klineModalCode]) {
@@ -542,6 +558,53 @@ function closeKlineModal(){
   _klineModalCode = null;
   klineModalBody.innerHTML = '';
   klineModal.style.display = 'none';
+}
+
+// ---- 叠加指数 MA5 ----
+const _INDEX_DEFS = {
+  kc50: { label: '科创50MA5', color: '#22d3ee' },
+  zzqz: { label: '中证全指MA5', color: '#f472b6' },
+  cyb: { label: '创业板MA5', color: '#a3e635' }
+};
+const _activeIndexes = {};
+const _indexCache = {};
+function _markIdxBtns(){
+  klineModal.querySelectorAll('[data-index-overlay]').forEach(b => {
+    b.classList.toggle('active', !!_activeIndexes[b.getAttribute('data-index-overlay')]);
+  });
+}
+async function _applyIdx(key){
+  const def = _INDEX_DEFS[key];
+  const inst = _klineModalCode ? _klineCharts[_klineModalCode] : null;
+  if (!def || !inst || !inst.__setIndexOverlay) return;
+  let data = _indexCache[key];
+  if (!data) {
+    try {
+      const d = await fetch('/api/index_ma5?key=' + encodeURIComponent(key)).then(r => r.json());
+      if (!d || !d.ok) return;
+      data = d;
+      _indexCache[key] = data;
+    } catch (e) { return; }
+  }
+  const cur = _klineModalCode ? _klineCharts[_klineModalCode] : null;
+  if (!cur || !_activeIndexes[key]) return;
+  cur.__setIndexOverlay(key, { label: def.label, color: def.color, dates: data.dates, ma5: data.ma5 });
+}
+function _toggleIdx(key){
+  const inst = _klineModalCode ? _klineCharts[_klineModalCode] : null;
+  if (!inst || !inst.__setIndexOverlay) return;
+  if (_activeIndexes[key]) {
+    delete _activeIndexes[key];
+    inst.__setIndexOverlay(key, null);
+  } else {
+    _activeIndexes[key] = true;
+    _applyIdx(key);
+  }
+  _markIdxBtns();
+}
+function _reapplyIdx(){
+  Object.keys(_activeIndexes).forEach(k => _applyIdx(k));
+  _markIdxBtns();
 }
 
 async function loadKline(code){
@@ -560,6 +623,7 @@ async function loadKline(code){
     _klineModalSrLoaded = srLoaded;
     klineModalBody.innerHTML = `<div class="kline-box" id="kl_${code}" style="width:100%;height:100%"></div>`;
     renderKlineChart('kl_' + code, d, code, sr);
+    _reapplyIdx();   // 恢复已开启的指数 MA5 叠加
     // 浮层已可见，延迟校正图表尺寸
     setTimeout(() => { const c = _klineCharts[code]; if (c) c.resize(); }, 30);
   } catch (e) {
@@ -569,7 +633,9 @@ async function loadKline(code){
 
 // 关闭：点遮罩 / 关闭按钮 / ESC
 klineModal.addEventListener('click', e => {
-  if (e.target.closest('[data-close-kline]')) closeKlineModal();
+  if (e.target.closest('[data-close-kline]')) { closeKlineModal(); return; }
+  const idxBtn = e.target.closest('[data-index-overlay]');
+  if (idxBtn) { _toggleIdx(idxBtn.getAttribute('data-index-overlay')); return; }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeKlineModal(); });
 
@@ -744,54 +810,49 @@ doQuery();
   var body = modal.querySelector('.kline-modal-body');
   if (!card || !btn || !body) return;
 
-  var box = null, baseW = 0, baseH = 0;
+  var baseW = 0, baseH = 0;
 
   function applyScale() {
-    if (!box || !card.classList.contains('is-full')) return;
+    if (!card || !card.classList.contains('is-full') || !body) return;
     var head = modal.querySelector('.kline-modal-head');
     var hh = head ? head.getBoundingClientRect().height : 0;
     var s = Math.min(window.innerWidth / baseW, (window.innerHeight - hh) / baseH);
-    box.style.transform = 'scale(' + s + ')';
+    body.style.transform = 'scale(' + s + ')';
   }
-  function enterFull() {
-    box = body.firstElementChild;
-    if (!box) return;
-    baseW = box.clientWidth || body.clientWidth || 1000;
-    baseH = box.clientHeight || body.clientHeight || 600;
-    box.style.width = baseW + 'px';
-    box.style.height = baseH + 'px';
-    box.style.flex = '0 0 auto';
-    box.style.transformOrigin = 'center center';
-    body.style.display = 'flex';
-    body.style.alignItems = 'center';
-    body.style.justifyContent = 'center';
+  function enterFull(w, h) {
+    baseW = w; baseH = h;
+    body.style.width = baseW + 'px';
+    body.style.height = baseH + 'px';
+    body.style.flex = '0 0 auto';
+    body.style.margin = 'auto';
+    body.style.transformOrigin = 'center center';
     applyScale();
   }
   function exitFull() {
-    if (box) {
-      box.style.transform = '';
-      box.style.width = '';
-      box.style.height = '';
-      box.style.flex = '';
-      box.style.transformOrigin = '';
-    }
-    body.style.display = '';
-    body.style.alignItems = '';
-    body.style.justifyContent = '';
-  }
-  function resizeCharts() {
-    body.querySelectorAll('div').forEach(function (d) {
-      var inst = (window.echarts && echarts.getInstanceByDom) ? echarts.getInstanceByDom(d) : null;
-      if (inst) inst.resize();
-    });
+    if (!body) return;
+    body.style.transform = '';
+    body.style.width = '';
+    body.style.height = '';
+    body.style.flex = '';
+    body.style.margin = '';
+    body.style.transformOrigin = '';
   }
   btn.addEventListener('click', function () {
-    var full = card.classList.toggle('is-full');
-    btn.textContent = full ? '❐' : '⛶';
-    btn.title = full ? '退出全屏' : '全屏';
-    if (full) enterFull(); else exitFull();
-    setTimeout(resizeCharts, 60);
-    setTimeout(resizeCharts, 320);
+    var full = !card.classList.contains('is-full');
+    if (full) {
+      // 先记录非全屏时的尺寸，再进入全屏按比例放大（含线条与手柄）
+      var w = body.clientWidth || 1000;
+      var h = body.clientHeight || 600;
+      card.classList.add('is-full');
+      btn.textContent = '❐';
+      btn.title = '退出全屏';
+      enterFull(w, h);
+    } else {
+      exitFull();
+      card.classList.remove('is-full');
+      btn.textContent = '⛶';
+      btn.title = '全屏';
+    }
   });
   window.addEventListener('resize', function () { if (card.classList.contains('is-full')) applyScale(); });
 
@@ -804,9 +865,13 @@ doQuery();
     return (el && window.echarts) ? echarts.getInstanceByDom(el) : null;
   }
   modal.addEventListener('click', function (e) {
+    var inst = activeChart();
+    if (e.target.closest('[data-trend-add]')) {
+      if (inst && inst.__trendBegin) inst.__trendBegin();
+      return;
+    }
     var btn = e.target.closest('[data-sr-add]');
     if (!btn) return;
-    var inst = activeChart();
     if (inst && inst.__srAdd) inst.__srAdd(btn.getAttribute('data-sr-add'));
   });
 })();

@@ -128,9 +128,12 @@
     var type = typeSel.value;
     var p = params || {};
     if (type === 'break_resistance' || type === 'break_support') {
+      var pctLabel = type === 'break_resistance' ? '涨幅' : '跌幅';
       paramsBox.innerHTML = '前 <input id="monN" type="number" min="1" step="1" value="' +
         esc(p.n != null ? p.n : 5) + '"> 天平均成交量的 <input id="monM" type="number" min="0.1" step="0.1" value="' +
-        esc(p.m != null ? p.m : 2) + '"> 倍';
+        esc(p.m != null ? p.m : 2) + '"> 倍<br>或者 ' + pctLabel +
+        '超过 <input id="monPct" type="number" min="0.1" step="0.1" value="' +
+        esc(p.pct != null ? p.pct : 5) + '"> %';
     } else if (type === 'pct_change') {
       paramsBox.innerHTML = '涨幅超过 <input id="monUp" type="number" min="0.1" step="0.1" value="' +
         esc(p.up != null ? p.up : 5) + '"> % ，跌幅超过 <input id="monDown" type="number" min="0.1" step="0.1" value="' +
@@ -149,7 +152,7 @@
     }
     var type = typeSel.value;
     if (type === 'break_resistance' || type === 'break_support') {
-      return { n: val('monN'), m: val('monM') };
+      return { n: val('monN'), m: val('monM'), pct: val('monPct') };
     }
     if (type === 'pct_change') {
       return { up: val('monUp'), down: val('monDown') };
