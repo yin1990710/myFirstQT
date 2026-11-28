@@ -265,21 +265,30 @@ fi
 
 log "========== 第五批任务：任务与数据监控 =========="
 
-# 步骤26：数据更新监控
-log "[步骤26/28] 开始执行 数据更新监控 (monitor_stock_data.py)..."
-if ${VENV_PYTHON} monitor_stock_data.py >> "${LOG_DIR}/monitor_stock_data_${DATE}.log" 2>&1; then
-    log "[步骤26/28] ✅ 数据更新监控 (monitor_stock_data.py) 执行成功"
+# 步骤26：股票监控预警扫描（读取监控规则，按最新交易日行情判断是否触发并写预警日志）
+log "[步骤26/28] 开始执行 股票监控预警扫描 (monitor_stock_metrix.py)..."
+if ${VENV_PYTHON} monitor_stock_metrix.py >> "${LOG_DIR}/monitor_stock_metrix_${DATE}.log" 2>&1; then
+    log "[步骤26/28] ✅ 股票监控预警扫描 (monitor_stock_metrix.py) 执行成功"
 else
-    log "[步骤26/28] ❌ 数据更新监控 (monitor_stock_data.py) 执行失败，停止任务"
+    log "[步骤26/28] ❌ 股票监控预警扫描 (monitor_stock_metrix.py) 执行失败，停止任务"
     exit 1
 fi
 
-# 步骤27：任务运行监控
-log "[步骤27/28] 开始执行 任务运行监控 (monitor_run_daily_tasks.py)..."
-if ${VENV_PYTHON} monitor_run_daily_tasks.py >> "${LOG_DIR}/monitor_run_daily_tasks_${DATE}.log" 2>&1; then
-    log "[步骤27/28] ✅ 任务运行监控 (monitor_run_daily_tasks.py) 执行成功"
+# 步骤27：数据更新监控
+log "[步骤27/28] 开始执行 数据更新监控 (monitor_stock_data.py)..."
+if ${VENV_PYTHON} monitor_stock_data.py >> "${LOG_DIR}/monitor_stock_data_${DATE}.log" 2>&1; then
+    log "[步骤27/28] ✅ 数据更新监控 (monitor_stock_data.py) 执行成功"
 else
-    log "[步骤27/28] ❌ 任务运行监控 (monitor_run_daily_tasks.py) 执行失败，停止任务"
+    log "[步骤27/28] ❌ 数据更新监控 (monitor_stock_data.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤28：任务运行监控
+log "[步骤28/28] 开始执行 任务运行监控 (monitor_run_daily_tasks.py)..."
+if ${VENV_PYTHON} monitor_run_daily_tasks.py >> "${LOG_DIR}/monitor_run_daily_tasks_${DATE}.log" 2>&1; then
+    log "[步骤28/28] ✅ 任务运行监控 (monitor_run_daily_tasks.py) 执行成功"
+else
+    log "[步骤28/28] ❌ 任务运行监控 (monitor_run_daily_tasks.py) 执行失败，停止任务"
     exit 1
 fi
 

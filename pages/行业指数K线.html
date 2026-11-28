@@ -7,8 +7,8 @@
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <title>行业指数K线 - 力矩量化选股平台</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"
-        onerror="document.getElementById('chartErr').textContent='图表库(echarts)加载失败，请检查网络后刷新'"></script>
+<script src="/static/echarts.min.js"></script>
+<script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
 <style>
   * { box-sizing: border-box; }
   body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; margin: 24px;
@@ -83,13 +83,14 @@
     <span class="brand-text">力矩量化选股平台</span>
   </a>
   <nav>
-    <a href="/#strategies">选股策略</a>
+    <a href="/strategy">选股策略</a>
     <a href="/backtest">策略回测与分析</a>
     <a href="/market-overview">大盘指标概览</a>
     <a href="/industry-heat">行业热度</a>
     <a href="/my_stocks">我的股票池</a>
-    <a href="/stock-detail">个股详情</a>
+    <a href="/monitor">股票监控</a>
     <a href="/analyzer">智能分析</a>
+    <a href="/stock-detail">个股详情</a>
     <a href="/etf">ETF专区</a>
     <a href="/cron">数据同步与监控</a>
     <a href="/about">关于力矩量化</a>
@@ -339,6 +340,188 @@ function loadKline(boardName, subEl){
     });
 }
 
+function computeSupportResistance(kdata) {
+  if (!kdata || kdata.length < 15) return { resistance: [], support: [] };
+  const n = kdata.length;
+  const lastClose = kdata[n - 1][1];
+  const win = 3;
+  const highs = [], lows = [];
+  for (let i = win; i < n - win; i++) {
+    const h = kdata[i][3], l = kdata[i][2];
+    let isMax = true, isMin = true;
+    for (let j = 1; j <= win; j++) {
+      if (kdata[i - j][3] >= h || kdata[i + j][3] >= h) isMax = false;
+      if (kdata[i - j][2] <= l || kdata[i + j][2] <= l) isMin = false;
+    }
+    if (isMax) highs.push(h);
+    if (isMin) lows.push(l);
+  }
+  const upper = lastClose * 1.35, lower = lastClose * 0.65;
+  const resRaw = highs.filter(h => h > lastClose && h <= upper).sort((a, b) => a - b).slice(0, 3);
+  const supRaw = lows.filter(l => l < lastClose && l >= lower).sort((a, b) => b - a).slice(0, 3);
+  function merge(arr) {
+    const out = [];
+    for (const v of arr) {
+      if (out.length && Math.abs(out[out.length - 1] - v) / v < 0.025)
+        out[out.length - 1] = (out[out.length - 1] + v) / 2;
+      else out.push(v);
+    }
+    return out.slice(0, 3);
+  }
+  return { resistance: merge(resRaw), support: merge(supRaw) };
+}
+
+const RES_COLOR = '#e11d48';
+const SUP_COLOR = '#2f81f7';
+
+// 由 lines 状态生成 markLine.data（拖拽时反复重建，保证图表与状态一致）
+// activeIdx：当前悬停/拖拽的线索引，加粗显示以提示"可拖拽"
+function buildMarkLineData(lines, activeIdx) {
+  return lines.map(function (ln, i) {
+    const isRes = ln.kind === 'res';
+    return {
+      yAxis: +Number(ln.value).toFixed(3),
+      symbol: 'none',
+      silent: true,
+      lineStyle: { color: isRes ? RES_COLOR : SUP_COLOR, type: 'solid', width: i === activeIdx ? 3 : 1.6 },
+      label: {
+        formatter: (isRes ? '压力 ' : '支撑 ') + Number(ln.value).toFixed(2),
+        color: isRes ? RES_COLOR : SUP_COLOR,
+        fontSize: 10,
+        position: isRes ? 'insideEndTop' : 'insideEndBottom'
+      }
+    };
+  });
+}
+
+// 计算初始压力/支撑线，返回可变状态数组：[{kind:'res'|'sup', value:Number}]
+function initSRLines(candle) {
+  const { resistance, support } = computeSupportResistance(candle);
+  const lines = [];
+  resistance.forEach(v => lines.push({ kind: 'res', value: v }));
+  support.forEach(v => lines.push({ kind: 'sup', value: v }));
+  return lines;
+}
+
+function setupDraggableMarkLines(chart, lines) {
+  if (!chart || !lines || !lines.length) return;
+  var BAND = 28;              // 抓取带高度（像素）
+  var dom = chart.getDom();
+  var layer = null, items = [], drag = null;
+
+  function axis() { return chart.getModel().getComponent('yAxis', 0).axis; }
+  function gridRect() {
+    var g = chart.getModel().getComponent('grid', 0);
+    return (g && g.coordinateSystem && g.coordinateSystem.getRect) ? g.coordinateSystem.getRect() : null;
+  }
+  function _num(x) {
+    if (Object.prototype.toString.call(x) === '[object Array]') x = x[1];
+    return (typeof x === 'number' && isFinite(x)) ? x : null;
+  }
+  // 值 → 屏幕像素（与 markLine 实际渲染位置一致）
+  function yOfValue(v) { return _num(chart.convertToPixel({ yAxisIndex: 0 }, v)); }
+  // 屏幕像素 → 值
+  function pxToVal(py) { return _num(chart.convertFromPixel({ yAxisIndex: 0 }, py)); }
+  function redraw(activeIdx) {
+    chart.setOption({ series: [{ markLine: { symbol: ['none', 'none'], data: buildMarkLineData(lines, activeIdx) } }] });
+  }
+
+  function build() {
+    dom.style.position = 'relative';
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:9;pointer-events:none;';
+      dom.appendChild(layer);
+    }
+    layer.innerHTML = '';
+    items = [];
+    var g = gridRect(), a = axis();
+    if (!g || !a) return;
+    for (var i = 0; i < lines.length; i++) {
+      var py = yOfValue(lines[i].value);
+      if (typeof py !== 'number' || !isFinite(py)) continue;
+      var el = document.createElement('div');
+      el.style.cssText = 'position:absolute;left:' + g.x + 'px;top:' + (py - BAND / 2) + 'px;width:' + g.width +
+                         'px;height:' + BAND + 'px;cursor:ns-resize;pointer-events:auto;';
+      el._sr = { dataIdx: i };
+      el.addEventListener('pointerdown', onDown);
+      el.addEventListener('pointerenter', function () { redraw(this._sr.dataIdx); });
+      el.addEventListener('pointerleave', function () { if (!drag) redraw(-1); });
+      layer.appendChild(el);
+      items.push({ el: el, dataIdx: i });
+    }
+    console.log('[sr-drag] 覆盖层=' + items.length);
+  }
+
+  function nearest(py) {
+    var a = axis();
+    if (!a) return null;
+    var best = null, bestDist = Infinity;
+    for (var i = 0; i < lines.length; i++) {
+      var y = yOfValue(lines[i].value);
+      if (typeof y !== 'number' || !isFinite(y)) continue;
+      var dist = Math.abs(py - y);
+      if (dist <= BAND / 2 + 8 && dist < bestDist) { bestDist = dist; best = { dataIdx: i }; }
+    }
+    return best;
+  }
+
+  function startDrag(it) {
+    drag = { dataIdx: it.dataIdx, el: null };
+    for (var k = 0; k < items.length; k++) {
+      if (items[k].dataIdx === it.dataIdx) drag.el = items[k].el;
+    }
+    console.log('[sr-drag] 开始拖拽 idx=' + it.dataIdx);
+  }
+
+  function onDown(ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    var it = ev.currentTarget._sr;
+    if (!it) return;
+    startDrag(it);
+  }
+  function onMove(ev) {
+    if (!drag) return;
+    var r = dom.getBoundingClientRect();
+    var py = ev.clientY - r.top;
+    var v = pxToVal(py);
+    if (v == null) return;
+    if (drag.el) drag.el.style.top = (py - BAND / 2) + 'px';
+    lines[drag.dataIdx].value = v;
+    redraw(drag.dataIdx);
+    ev.preventDefault();
+  }
+  function onUp() {
+    if (!drag) return;
+    drag = null;
+    redraw(-1);
+    build();
+  }
+
+  // 兜底：window 捕获阶段监听按下，元素级 stopPropagation 也挡不住
+  window.addEventListener('pointerdown', function (ev) {
+    if (!ev.target || !dom.contains(ev.target)) return;   // 只处理本图表内的事件
+    var r = dom.getBoundingClientRect();
+    var py = ev.clientY - r.top;
+    var hit = nearest(py);
+    console.log('[sr-drag] 指针按下 target=' + ev.target.tagName + ' py=' + py.toFixed(1) +
+                ' hit=' + (hit ? hit.dataIdx : 'null') + ' dragNow=' + (!!drag));
+    if (drag || ev.button !== 0 || !hit) return;
+    startDrag(hit);
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
+  window.addEventListener('pointermove', onMove, true);
+  window.addEventListener('pointerup', onUp, true);
+  window.addEventListener('pointercancel', onUp, true);
+
+  build();
+  console.log('[sr-drag] 就绪：覆盖层 + window捕获兜底');
+  chart.on('dataZoom', function () { setTimeout(build, 0); });
+  window.addEventListener('resize', function () { setTimeout(build, 60); });
+}
+
 function renderKline(subEl, boardName, d){
   const rows = d.klines || [];
   if(!rows.length){
@@ -348,7 +531,7 @@ function renderKline(subEl, boardName, d){
   const boxId = 'kline_' + Math.random().toString(36).slice(2,9);
   subEl.innerHTML = `<td colspan="${SUB_COLSPAN}"><div id="${boxId}" class="kline-box"></div></td>`;
   const dom = document.getElementById(boxId);
-  const chart = echarts.init(dom);
+  const chart = echarts.init(dom, 'dark');
 
   const dates = rows.map(k=>k.date);
   const candle = rows.map(k=>k.ohlc);
@@ -358,8 +541,12 @@ function renderKline(subEl, boardName, d){
     return {value: Math.abs(k.ohlc[1]-k.ohlc[0]), itemStyle:{color: up?'#d93025':'#0f9d58'}};
   });
 
+  // 压力/支撑线状态（可拖拽，数据坐标为唯一真源）
+  const srLines = initSRLines(candle);
+
   const option = {
     animation: false,
+    backgroundColor: '#000',
     title: { text: d.index_name || (boardName+'指数'), left: 12, top: 4,
              textStyle: { fontSize: 14, color: '#222' } },
     grid: [
@@ -393,17 +580,22 @@ function renderKline(subEl, boardName, d){
       { scale: true, gridIndex: 1, splitNumber: 2 }
     ],
     dataZoom: [
-      { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },
+      // moveOnMouseMove 关闭，避免拖拽压力/支撑线时被 dataZoom 平移抢走事件
+      { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100,
+        moveOnMouseMove: false, preventDefaultMouseMove: true },
       { type: 'slider', xAxisIndex: [0, 1], top: '90%', height: 16, start: 0, end: 100 }
     ],
     series: [
       { name: '日K', type: 'candlestick', data: candle, xAxisIndex: 0, yAxisIndex: 0,
         itemStyle: { color: '#d93025', color0: '#0f9d58',
-                     borderColor: '#d93025', borderColor0: '#0f9d58' } },
+                     borderColor: '#d93025', borderColor0: '#0f9d58' },
+        markLine: srLines.length ? { symbol: ['none', 'none'], data: buildMarkLineData(srLines) } : undefined
+      },
       { name: '日涨跌', type: 'bar', data: vols, xAxisIndex: 1, yAxisIndex: 1, barWidth: '70%' }
     ]
   };
   chart.setOption(option, true);
+  setupDraggableMarkLines(chart, srLines);
   // 父表格宽度变化时 resize
   setTimeout(()=>chart.resize(), 50);
 }

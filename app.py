@@ -36,6 +36,7 @@ Flask 回测结果查询 Web 应用 (app.py)
 import ast
 import glob
 import json
+import math
 import os
 import re
 import subprocess
@@ -124,7 +125,8 @@ def inject_auth_script(resp):
 
 
 # 不需要登录的公开路径
-PUBLIC_PATHS = {'/login', '/logout', '/api/current_user', '/favicon.ico'}
+PUBLIC_PATHS = {'/', '/index.html', '/login', '/logout',
+                '/api/current_user', '/favicon.ico'}
 
 
 @app.before_request
@@ -211,8 +213,14 @@ def favicon():
 
 @app.route('/')
 def index():
-    """首页：选股策略导航。"""
+    """首页：股市箴言转盘（免登录）。"""
     return send_from_directory(PAGE_DIR, 'index.html')
+
+
+@app.route('/strategy')
+def strategy_page():
+    """选股策略页：策略列表+手风琴详情（需登录）。"""
+    return send_from_directory(PAGE_DIR, '选股策略.html')
 
 
 @app.route('/about')
@@ -1088,18 +1096,15 @@ _INDEX_KLINE_WHITELIST = {'000001.SH', '000688.SH', '399006.SZ', '000985.CSI'}
 
 @app.route('/api/market_overview_index_kline')
 def api_market_overview_index_kline():
-    """返回指定指数近 N 个交易日（默认120）的日K线数据（index_daily_t，升序）。
-
-    头部指数卡片点击展开K线图用；code 仅限白名单内指数。
-    """
+    """返回指定指数近 N 个交易日（默认400，最多500）的日K线数据（index_daily_t，升序）。"""
     code = (request.args.get('code') or '').strip()
-    days = (request.args.get('days') or '120').strip()
+    days = (request.args.get('days') or '400').strip()
     if code not in _INDEX_KLINE_WHITELIST:
         return jsonify({'error': '不支持的指数代码'}), 400
     try:
         days = max(1, min(int(days), 500))
     except ValueError:
-        days = 120
+        days = 400
     conn = get_mysql_connection()
     if not conn:
         return jsonify({'error': '数据库连接失败'}), 500
@@ -1145,7 +1150,7 @@ def api_market_overview_etf_trend():
     if index_code not in _ETF_TREND_CATEGORIES:
         return jsonify({'error': '不支持的ETF类别'}), 400
     try:
-        days = max(1, min(int(days), 120))
+        days = max(1, min(int(days), 400))
     except ValueError:
         days = 30
     conn = get_mysql_connection()
@@ -1239,7 +1244,7 @@ def api_cffex_position_trend():
     if product not in _CFFEX_PRODUCTS:
         return jsonify({'error': '不支持的品种'}), 400
     try:
-        days = max(1, min(int(days), 120))
+        days = max(1, min(int(days), 400))
     except ValueError:
         days = 30
     conn = get_mysql_connection()
@@ -2858,6 +2863,22 @@ def api_kline():
         marks = []
 
     stock_name = next((m['stock_name'] for m in marks if m.get('stock_name')), None)
+    # 最新总市值/TTM PE（stock_daily_basic_info_t，总市值单位为万元）
+    basic_rows = query_db("""
+        SELECT trade_date, total_mv, pe_ttm
+        FROM stock_daily_basic_info_t
+        WHERE ts_code = %s AND trade_date <= %s
+        ORDER BY trade_date DESC
+        LIMIT 1
+    """, (code, rows[-1]['trade_date']))
+    basic = None
+    if basic_rows:
+        b = basic_rows[0]
+        basic = {
+            'trade_date': _fmt_date(b['trade_date']),
+            'total_mv_yi': round(b['total_mv'] / 10000, 2) if b['total_mv'] is not None else None,
+            'pe_ttm': b['pe_ttm'],
+        }
     klines, vols, amounts = [], [], []
     for r in rows:
         klines.append({
@@ -2874,9 +2895,150 @@ def api_kline():
         'klines': klines,
         'vols': vols,
         'amounts': amounts,
+        'basic': basic,
         'marks': [{'date': _fmt_date(m['selected_date']),
                    'strategy': m['strategy']} for m in marks],
     })
+
+
+# ---- K线浮层压力位/支撑位的手工调整值（按股票最新 trade_date 行存储） ----
+_SR_CODE_RE = re.compile(r'^\d{6}(\.(SH|SZ|BJ))?$', re.IGNORECASE)
+
+
+def _normalize_sr_code(code):
+    """校验代码：6 位数字，可选 .SH/.SZ/.BJ 后缀；非法返回 None。"""
+    code = (code or '').strip().upper()
+    return code if _SR_CODE_RE.match(code) else None
+
+
+def _resolve_sr_ts_code(code):
+    """把 6 位代码补全为 stock_daily_t 实际使用的 ts_code（如 600000.SH）。"""
+    rows = query_db(
+        "SELECT DISTINCT ts_code FROM stock_daily_t "
+        "WHERE ts_code = %s OR ts_code LIKE %s LIMIT 3",
+        (code, code + '.%'),
+    )
+    if not rows:
+        return None
+    for r in rows:
+        if r['ts_code'] == code:
+            return code
+    return rows[0]['ts_code']
+
+
+def _parse_sr_levels(value):
+    """TEXT(JSON 数组) → float 列表；NULL/空/非法值返回空数组。"""
+    if not value:
+        return []
+    try:
+        arr = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(arr, list):
+        return []
+    out = []
+    for x in arr[:10]:
+        try:
+            f = float(x)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(f):
+            out.append(f)
+    return out
+
+
+@app.route('/api/stock_sr_levels')
+def api_get_stock_sr_levels():
+    """读取某只股票最新 trade_date 行保存的压力位/支撑位。"""
+    code = _normalize_sr_code(request.args.get('code'))
+    if not code:
+        return jsonify({'ok': False, 'error': 'code 必填且须为 6 位数字'}), 400
+
+    ts_code = _resolve_sr_ts_code(code)
+    if not ts_code:
+        return jsonify({'ok': True, 'trade_date': None, 'resistance': [], 'support': []})
+
+    rows = query_db("""
+        SELECT trade_date, resistance_levels, support_levels
+        FROM stock_daily_t
+        WHERE ts_code = %s
+        ORDER BY trade_date DESC
+        LIMIT 1
+    """, (ts_code,))
+    if rows is None:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    if not rows:
+        return jsonify({'ok': True, 'trade_date': None, 'resistance': [], 'support': []})
+
+    row = rows[0]
+    return jsonify({
+        'ok': True,
+        'trade_date': _fmt_date(row['trade_date']),
+        'resistance': _parse_sr_levels(row['resistance_levels']),
+        'support': _parse_sr_levels(row['support_levels']),
+    })
+
+
+@app.route('/api/stock_sr_levels', methods=['POST'])
+def api_save_stock_sr_levels():
+    """保存用户拖动后的压力位/支撑位到该股票最新 trade_date 行。"""
+    data = request.get_json(silent=True) or {}
+    code = _normalize_sr_code(data.get('code'))
+    if not code:
+        return jsonify({'ok': False, 'error': 'code 必填且须为 6 位数字'}), 400
+
+    def to_levels(value):
+        if value is None:
+            return []
+        if not isinstance(value, list) or len(value) > 10:
+            raise ValueError('resistance/support 须为不超过 10 个元素的数组')
+        out = []
+        for x in value:
+            try:
+                f = float(x)
+            except (TypeError, ValueError):
+                raise ValueError('resistance/support 须为数字数组且不超过 10 个')
+            if not math.isfinite(f):
+                raise ValueError('resistance/support 须为数字数组且不超过 10 个')
+            out.append(round(f, 2))
+        return out
+
+    try:
+        resistance = to_levels(data.get('resistance'))
+        support = to_levels(data.get('support'))
+    except (TypeError, ValueError) as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+
+    ts_code = _resolve_sr_ts_code(code)
+    if not ts_code:
+        app.logger.warning('stock_sr_levels: 未找到 %s 的行情行，跳过保存', code)
+        return jsonify({'ok': True})
+
+    conn = get_mysql_connection()
+    if not conn:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                UPDATE stock_daily_t
+                SET resistance_levels = %s, support_levels = %s
+                WHERE ts_code = %s
+                ORDER BY trade_date DESC
+                LIMIT 1
+            """, (
+                json.dumps(resistance, separators=(',', ':')),
+                json.dumps(support, separators=(',', ':')),
+                ts_code,
+            ))
+            conn.commit()
+            if cur.rowcount == 0:
+                app.logger.warning('stock_sr_levels: %s 最新行更新 0 条，跳过保存', ts_code)
+        return jsonify({'ok': True})
+    except Exception as e:
+        app.logger.warning('stock_sr_levels 保存失败: %s', e)
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        close_connection(conn)
 
 
 @app.route('/api/selected_stocks')
@@ -2970,7 +3132,7 @@ def page_strategy_summary():
 @app.route('/industry-heat')
 def page_industry_heat():
     """股票行业短线热度分析页面。"""
-    return send_from_directory(PAGE_DIR, '股票行业短线热度分析.html')
+    return send_from_directory(PAGE_DIR, '行业热度.html')
 
 
 @app.route('/industry-index')
@@ -3894,6 +4056,275 @@ def api_kline_range():
         'stock_name': stock_name,
         'klines': klines,
     })
+
+
+# ---------- 股票监控预警（K线页面规则 + 监控管理页面） ----------
+
+MONITOR_RULE_TYPES = {
+    'break_resistance': '放量突破压力位预警',
+    'break_support': '放量跌破支撑位预警',
+    'pct_change': '涨跌幅异动预警',
+    'price_break': '放量突破固定价格预警',
+}
+
+_MONITOR_CODE_RE = re.compile(r'^\d{6}(\.(SH|SZ|BJ))?$', re.IGNORECASE)
+
+
+def _monitor_pos_number(raw, key, label, integer=False):
+    """从规则参数中取正数；非法时抛 ValueError（供接口返回 400）。"""
+    try:
+        v = float((raw or {}).get(key))
+    except (TypeError, ValueError):
+        raise ValueError(f'请填写{label}')
+    if not math.isfinite(v) or v <= 0:
+        raise ValueError(f'{label}需为大于0的数字')
+    return int(v) if integer else round(v, 2)
+
+
+def _monitor_build_rule(rule_type, raw_params):
+    """校验规则参数并生成 (规范化参数, 规则内容文本)。"""
+    if rule_type not in MONITOR_RULE_TYPES:
+        raise ValueError('规则类型不合法')
+    raw_params = raw_params if isinstance(raw_params, dict) else {}
+    if rule_type in ('break_resistance', 'break_support'):
+        n = _monitor_pos_number(raw_params, 'n', '成交量统计天数', integer=True)
+        m = _monitor_pos_number(raw_params, 'm', '成交量放大倍数')
+        name = '压力位' if rule_type == 'break_resistance' else '支撑位'
+        verb = '突破' if rule_type == 'break_resistance' else '跌破'
+        content = f'放量{verb}{name}：成交量≥前{n}日均量的{m:g}倍'
+        return {'n': n, 'm': m}, content
+    if rule_type == 'pct_change':
+        up = _monitor_pos_number(raw_params, 'up', '上涨幅度')
+        down = _monitor_pos_number(raw_params, 'down', '下跌幅度')
+        return {'up': up, 'down': down}, f'涨跌幅异动：涨超{up:g}%或跌超{down:g}%'
+    price = _monitor_pos_number(raw_params, 'price', '触发价格')
+    pct = _monitor_pos_number(raw_params, 'pct', '涨幅条件')
+    return {'price': price, 'pct': pct}, f'放量突破固定价格：价格超{price:g}且涨幅超{pct:g}%'
+
+
+def _monitor_norm_dates(data):
+    """校验规则有效期，返回 ('YYYY-MM-DD', 'YYYY-MM-DD')；非法抛 ValueError。"""
+    def parse(key, label):
+        s = (data.get(key) or '').strip()
+        try:
+            return datetime.strptime(s, '%Y-%m-%d').date()
+        except (TypeError, ValueError):
+            raise ValueError(f'请填写{label}')
+    start = parse('start_date', '有效期开始日期')
+    end = parse('end_date', '有效期结束日期')
+    if end < start:
+        raise ValueError('有效期结束日期不能早于开始日期')
+    return start.strftime('%Y-%m-%d'), end.strftime('%Y-%m-%d')
+
+
+def _monitor_norm_code(raw):
+    """校验股票代码并补全交易所后缀，返回 stock_daily_t 中的 ts_code 或 None。"""
+    code = (raw or '').strip().upper()
+    if not _MONITOR_CODE_RE.match(code):
+        return None
+    return _resolve_sr_ts_code(code)
+
+
+def _monitor_rule_row(row):
+    """数据库规则行 → 前端 JSON。"""
+    params = {}
+    try:
+        params = json.loads(row.get('rule_params') or '{}')
+    except (TypeError, ValueError):
+        params = {}
+    return {
+        'id': row['id'],
+        'ts_code': row['ts_code'],
+        'stock_name': row['stock_name'],
+        'rule_type': row['rule_type'],
+        'rule_type_name': MONITOR_RULE_TYPES.get(row['rule_type'], row['rule_type']),
+        'rule_content': row['rule_content'],
+        'rule_params': params,
+        'start_date': row['start_date'].strftime('%Y-%m-%d') if row.get('start_date') else '',
+        'end_date': row['end_date'].strftime('%Y-%m-%d') if row.get('end_date') else '',
+        'is_valid': bool(row.get('is_valid')),
+        'created_by': row.get('created_by'),
+        'create_time': row['create_time'].strftime('%Y-%m-%d %H:%M:%S') if row.get('create_time') else '',
+    }
+
+
+@app.route('/monitor')
+def monitor_page():
+    """监控管理页：监控信息（预警日志）+ 监控规则（增删改）。"""
+    return send_from_directory(PAGE_DIR, '股票监控.html')
+
+
+@app.route('/api/monitor/rules', methods=['GET'])
+def api_monitor_rules():
+    """返回监控规则列表；可选 ts_code 过滤。is_valid 表示当前日期是否在有效期内。"""
+    code = (request.args.get('ts_code') or '').strip().upper()
+    sql = """
+        SELECT id, ts_code, stock_name, rule_type, rule_content, rule_params,
+               start_date, end_date, created_by, create_time,
+               (CURDATE() BETWEEN start_date AND end_date) AS is_valid
+        FROM stock_monitor_rule_t
+    """
+    params = []
+    if code:
+        sql += " WHERE ts_code = %s"
+        params.append(code)
+    sql += " ORDER BY id DESC"
+    rows = query_db(sql, tuple(params))
+    if rows is None:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    return jsonify({'ok': True, 'rules': [_monitor_rule_row(r) for r in rows]})
+
+
+@app.route('/api/monitor/rules', methods=['POST'])
+def api_monitor_rule_create():
+    """新增监控规则：规则内容必填（规则类型+参数）、有效期必填。"""
+    data = request.get_json(silent=True) or {}
+    ts_code = _monitor_norm_code(data.get('ts_code') or data.get('code'))
+    if not ts_code:
+        return jsonify({'ok': False, 'error': '股票代码不合法或不存在行情数据'}), 400
+    rule_type = (data.get('rule_type') or '').strip()
+    try:
+        params, content = _monitor_build_rule(rule_type, data.get('rule_params') or data.get('params'))
+        start_date, end_date = _monitor_norm_dates(data)
+    except ValueError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+
+    stock_name = (data.get('stock_name') or '').strip()
+    if not stock_name:
+        name_rows = query_db("SELECT stock_name FROM stock_info_t WHERE ts_code = %s", (ts_code,))
+        stock_name = (name_rows[0]['stock_name'] if name_rows else '') or ts_code.split('.')[0]
+
+    conn = get_mysql_connection()
+    if not conn:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO stock_monitor_rule_t
+                    (ts_code, stock_name, rule_type, rule_content, rule_params,
+                     start_date, end_date, created_by)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """, (ts_code, stock_name, rule_type, content,
+                  json.dumps(params, ensure_ascii=False, separators=(',', ':')),
+                  start_date, end_date, session.get('account')))
+            conn.commit()
+            return jsonify({'ok': True, 'id': cur.lastrowid,
+                            'rule_content': content,
+                            'stock_name': stock_name})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        close_connection(conn)
+
+
+@app.route('/api/monitor/rules/<int:rule_id>', methods=['PUT'])
+def api_monitor_rule_update(rule_id):
+    """修改监控规则（规则类型/参数/有效期）。"""
+    data = request.get_json(silent=True) or {}
+    rows = query_db("SELECT id, rule_type, rule_params, start_date, end_date "
+                    "FROM stock_monitor_rule_t WHERE id = %s", (rule_id,))
+    if rows is None:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    if not rows:
+        return jsonify({'ok': False, 'error': '规则不存在'}), 404
+    old = rows[0]
+    rule_type = (data.get('rule_type') or old['rule_type']).strip()
+    raw_params = data.get('rule_params') or data.get('params')
+    if not isinstance(raw_params, dict):
+        try:
+            raw_params = json.loads(old.get('rule_params') or '{}')
+        except (TypeError, ValueError):
+            raw_params = {}
+    try:
+        params, content = _monitor_build_rule(rule_type, raw_params)
+        start_date, end_date = _monitor_norm_dates({
+            'start_date': data.get('start_date') or (old['start_date'].strftime('%Y-%m-%d') if old.get('start_date') else ''),
+            'end_date': data.get('end_date') or (old['end_date'].strftime('%Y-%m-%d') if old.get('end_date') else ''),
+        })
+    except ValueError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+
+    conn = get_mysql_connection()
+    if not conn:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                UPDATE stock_monitor_rule_t
+                SET rule_type = %s, rule_content = %s, rule_params = %s,
+                    start_date = %s, end_date = %s
+                WHERE id = %s
+            """, (rule_type, content,
+                  json.dumps(params, ensure_ascii=False, separators=(',', ':')),
+                  start_date, end_date, rule_id))
+            conn.commit()
+        return jsonify({'ok': True, 'rule_content': content})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        close_connection(conn)
+
+
+@app.route('/api/monitor/rules/<int:rule_id>', methods=['DELETE'])
+def api_monitor_rule_delete(rule_id):
+    """删除监控规则（同时删除该规则的预警日志）。"""
+    conn = get_mysql_connection()
+    if not conn:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM stock_monitor_rule_t WHERE id = %s", (rule_id,))
+            deleted = cur.rowcount
+            cur.execute("DELETE FROM stock_monitor_log_t WHERE rule_id = %s", (rule_id,))
+            conn.commit()
+        if not deleted:
+            return jsonify({'ok': False, 'error': '规则不存在'}), 404
+        return jsonify({'ok': True})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        close_connection(conn)
+
+
+@app.route('/api/monitor/logs')
+def api_monitor_logs():
+    """返回有效期内的预警信息列表（stock_monitor_log_t + 规则有效期）。"""
+    code = (request.args.get('ts_code') or '').strip().upper()
+    sql = """
+        SELECT l.id, l.rule_id, l.ts_code, l.stock_name, l.trade_date, l.rule_type,
+               l.rule_content, l.trigger_detail, l.create_time,
+               r.start_date, r.end_date
+        FROM stock_monitor_log_t l
+        JOIN stock_monitor_rule_t r ON r.id = l.rule_id
+        WHERE CURDATE() BETWEEN r.start_date AND r.end_date
+    """
+    params = []
+    if code:
+        sql += " AND l.ts_code = %s"
+        params.append(code)
+    sql += " ORDER BY l.trade_date DESC, l.id DESC LIMIT 1000"
+    rows = query_db(sql, tuple(params))
+    if rows is None:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    items = [{
+        'id': r['id'],
+        'rule_id': r['rule_id'],
+        'ts_code': r['ts_code'],
+        'stock_name': r['stock_name'],
+        'trade_date': r['trade_date'],
+        'trade_date_fmt': _fmt_date(r['trade_date']),
+        'rule_type': r['rule_type'],
+        'rule_type_name': MONITOR_RULE_TYPES.get(r['rule_type'], r['rule_type']),
+        'rule_content': r['rule_content'],
+        'trigger_detail': r.get('trigger_detail') or '',
+        'start_date': r['start_date'].strftime('%Y-%m-%d') if r.get('start_date') else '',
+        'end_date': r['end_date'].strftime('%Y-%m-%d') if r.get('end_date') else '',
+        'create_time': r['create_time'].strftime('%Y-%m-%d %H:%M:%S') if r.get('create_time') else '',
+    } for r in rows]
+    return jsonify({'ok': True, 'logs': items})
 
 
 if __name__ == '__main__':

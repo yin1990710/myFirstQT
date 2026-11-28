@@ -7,8 +7,8 @@
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <title>个股走势详情</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"
-        onerror="document.getElementById('chartErr').textContent='图表库(echarts)加载失败，请检查网络后刷新'"></script>
+<script src="/static/echarts.min.js"></script>
+<script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
 <style>
   body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; padding: 16px 70px;
          background: #f7f8fa; color: #222; }
@@ -146,11 +146,20 @@ function renderChart(d) {
     const up = k.ohlc[1] >= k.ohlc[0];
     return { value: k.vol, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
   });
+  // 左上角基础指标：总市值 / TTM PE（stock_daily_basic_info_t）
+  const basicTxt = (function () {
+    const b = d.basic || {};
+    const mv = (b.total_mv_yi != null) ? Number(b.total_mv_yi).toFixed(2) + '亿元' : '—';
+    const pe = (b.pe_ttm != null && isFinite(b.pe_ttm)) ? Number(b.pe_ttm).toFixed(2) : '—';
+    return '总市值 ' + mv + '　TTM PE ' + pe;
+  })();
 
   const option = {
     animation: false,
+    title: { text: `${d.stock_name || ''} ${d.ts_code || ''} 近${rows.length}日K线　　${basicTxt}`, left: 10, top: 4,
+             textStyle: { fontSize: 12, color: '#9aa4b2' } },
     grid: [
-      { left: 62, right: 24, top: 56, height: '60%' },
+      { left: 62, right: 24, top: 40, height: '62%' },
       { left: 62, right: 24, top: '74%', height: '14%' }
     ],
     tooltip: {
@@ -194,14 +203,15 @@ function renderChart(d) {
         name: '日K', type: 'candlestick', data: candle, xAxisIndex: 0, yAxisIndex: 0,
         itemStyle: { color: '#d93025', color0: '#0f9d58',
                      borderColor: '#d93025', borderColor0: '#0f9d58' },
-        markLine: {
-          symbol: 'none', animation: false,
-          data: d.marks.map(m => ({
-            xAxis: m.date,
-            lineStyle: { color: '#f5a623', type: 'dashed', width: 1.5 },
-            label: { formatter: m.strategy, color: '#b26a00', fontSize: 10,
-                     position: 'insideStartTop' }
-          }))
+        markPoint: {
+          symbol: 'triangle', symbolSize: 12, symbolRotate: 180, symbolOffset: [0, -34],
+          itemStyle: { color: '#f5a623' },
+          label: { show: true, position: 'top', color: '#f5a623', fontSize: 9, formatter: '{b}' },
+          silent: true,
+          data: d.marks.map(function (m) {
+            var k = rows.find(function (x) { return x.date === m.date; });
+            return k ? { coord: [m.date, k.ohlc[3]], name: m.strategy } : null;
+          }).filter(Boolean)
         }
       },
       {

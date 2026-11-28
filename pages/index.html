@@ -29,7 +29,7 @@
   .navbar nav a:hover { background: rgba(255,255,255,.15); color: #fff; }
   .navbar nav a.active { background: rgba(255,255,255,.22); color: #fff; font-weight: 600; }
 
-  .wrap { max-width: 880px; margin: 0 auto; padding: 40px 24px 60px; text-align: center; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 40px 24px 60px; text-align: center; position: relative; z-index: 2; }
   .page-title { font-size: 14px; letter-spacing: 4px; color: #6fb3ff;
                 margin-bottom: 8px; text-transform: uppercase; }
   .page-hd { font-size: 28px; font-weight: 700; margin: 0 0 4px;
@@ -115,14 +115,60 @@
 
   footer { text-align: center; font-size: 12px; color: rgba(255,255,255,.4); margin-top: 40px; }
 
+  /* 两侧漂浮气球 */
+  .balloons { position: fixed; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
+  .balloons .balloon {
+    position: absolute; bottom: -80px;
+    width: 78px; height: 96px;
+    border-radius: 50% 50% 50% 50% / 40% 40% 60% 60%;
+    box-shadow: inset -6px -12px 18px rgba(0,0,0,.18),
+                inset 4px 6px 12px rgba(255,255,255,.45);
+    color: #fff; font-weight: 700; font-size: 18px; letter-spacing: 3px;
+    display: flex; align-items: center; justify-content: center;
+    text-shadow: 0 1px 2px rgba(0,0,0,.45);
+    /* 底部小三角 */
+    clip-path: polygon(0 0, 100% 0, 100% 92%, 50% 100%, 0 92%);
+    animation: balloonUpDown 9s ease-in-out infinite;
+  }
+  .balloons .balloon::after {
+    content: ''; position: absolute; bottom: -36px; left: 50%;
+    width: 1px; height: 36px; background: rgba(255,255,255,.3);
+  }
+  /* 气球颜色（柔和不抢转盘光） */
+  .balloon.b1 { background: radial-gradient(circle at 35% 30%, #ff8a9b, #e11d48); }
+  .balloon.b2 { background: radial-gradient(circle at 35% 30%, #ffd66b, #d97706); }
+  .balloon.b3 { background: radial-gradient(circle at 35% 30%, #6ee7b7, #059669); }
+  .balloon.b4 { background: radial-gradient(circle at 35% 30%, #60a5fa, #2563eb); }
+  .balloon.b5 { background: radial-gradient(circle at 35% 30%, #c084fc, #7c3aed); }
+  .balloon.b6 { background: radial-gradient(circle at 35% 30%, #f472b6, #db2777); }
+  /* 从下往上再落下 */
+  @keyframes balloonUpDown {
+    0%   { transform: translateY(0) rotate(-4deg); }
+    50%  { transform: translateY(-72vh) rotate(4deg); }
+    100% { transform: translateY(0) rotate(-4deg); }
+  }
+
   @media (max-width: 520px) {
     .wheel-wrap { width: 300px; height: 300px; }
     .quote-list { grid-template-columns: repeat(2, 1fr); }
     .page-hd { font-size: 22px; }
+    .balloons .balloon { transform: scale(.72); }
   }
 </style>
 </head>
 <body>
+<div class="balloons" aria-hidden="true">
+  <!-- 左侧 4 只 -->
+  <div class="balloon b1" style="left: 6%;  animation-delay: 0s;">风险</div>
+  <div class="balloon b2" style="left: 12%; animation-delay: 1.6s;">纪律</div>
+  <div class="balloon b3" style="left: 18%; animation-delay: 3.2s;">风险</div>
+  <div class="balloon b4" style="left: 3%;  animation-delay: 4.8s;">纪律</div>
+  <!-- 右侧 4 只 -->
+  <div class="balloon b4" style="right: 6%;  animation-delay: 0.8s;">纪律</div>
+  <div class="balloon b5" style="right: 12%; animation-delay: 2.4s;">风险</div>
+  <div class="balloon b6" style="right: 18%; animation-delay: 4.0s;">纪律</div>
+  <div class="balloon b2" style="right: 3%;  animation-delay: 5.6s;">风险</div>
+</div>
 
 <header class="navbar">
   <a class="brand" href="/" title="力矩量化选股平台">
@@ -130,13 +176,17 @@
     <span class="brand-text">力矩量化选股平台</span>
   </a>
   <nav>
+    <a href="/strategy">选股策略</a>
+    <a href="/backtest">策略回测与分析</a>
     <a href="/market-overview">大盘指标概览</a>
+    <a href="/industry-heat">行业热度</a>
+    <a href="/my_stocks">我的股票池</a>
+    <a href="/monitor">股票监控</a>
     <a href="/analyzer">智能分析</a>
-    <a href="#strategies">选股策略</a>
-    <a href="/backtest">策略回测</a>
     <a href="/stock-detail">个股详情</a>
     <a href="/etf">ETF专区</a>
     <a href="/cron">数据同步与监控</a>
+    <a href="/about">关于力矩量化</a>
   </nav>
 </header>
 

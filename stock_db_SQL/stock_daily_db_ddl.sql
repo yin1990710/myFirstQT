@@ -312,6 +312,8 @@ CREATE TABLE `stock_daily_t` (
   `ma30` float DEFAULT NULL,
   `qfq_adj_factor` float DEFAULT NULL,
   `short_strength_score` decimal(5,1) DEFAULT NULL COMMENT '短线强弱得分SSS(0-100,综合五维加权)',
+  `resistance_levels` text NULL COMMENT '压力位列表(JSON数组)',
+  `support_levels` text NULL COMMENT '支撑位列表(JSON数组)',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_ts_date` (`ts_code`,`trade_date`),
   KEY `idx_ts_code` (`ts_code`),
@@ -549,6 +551,46 @@ CREATE TABLE `cffex_position_daily_t` (
   PRIMARY KEY (`trading_day`,`instrument`),
   KEY `idx_product_day` (`product`,`trading_day`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='中金所股指期货多空持仓（前20名会员）数据表';
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `stock_monitor_rule_t`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `stock_monitor_rule_t` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `ts_code` varchar(20) NOT NULL COMMENT '股票代码(带交易所后缀,如000400.SZ)',
+  `stock_name` varchar(50) NOT NULL COMMENT '股票名称',
+  `rule_type` varchar(30) NOT NULL COMMENT '规则类型：break_resistance=放量突破压力位/break_support=放量跌破支撑位/pct_change=涨跌幅异动/price_break=放量突破固定价格',
+  `rule_content` varchar(200) NOT NULL COMMENT '规则内容（可读文本）',
+  `rule_params` varchar(500) NOT NULL COMMENT '规则参数(JSON对象)',
+  `start_date` date NOT NULL COMMENT '有效期开始日期',
+  `end_date` date NOT NULL COMMENT '有效期结束日期',
+  `created_by` varchar(50) DEFAULT NULL COMMENT '创建账号',
+  `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_ts_code` (`ts_code`),
+  KEY `idx_valid` (`start_date`,`end_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='股票监控预警规则表';
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `stock_monitor_log_t`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `stock_monitor_log_t` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `rule_id` bigint NOT NULL COMMENT '关联规则ID(stock_monitor_rule_t.id)',
+  `ts_code` varchar(20) NOT NULL COMMENT '股票代码',
+  `stock_name` varchar(50) NOT NULL COMMENT '股票名称',
+  `trade_date` varchar(8) NOT NULL COMMENT '满足预警条件的交易日(YYYYMMDD)',
+  `rule_type` varchar(30) NOT NULL COMMENT '规则类型',
+  `rule_content` varchar(200) NOT NULL COMMENT '预警条件（规则内容）',
+  `trigger_detail` varchar(300) DEFAULT NULL COMMENT '触发详情（当期行情与计算值）',
+  `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_rule_date` (`rule_id`,`trade_date`),
+  KEY `idx_trade_date` (`trade_date`),
+  KEY `idx_ts_code` (`ts_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='股票监控预警日志表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 SET @@SESSION.SQL_LOG_BIN = @MYSQLDUMP_TEMP_LOG_BIN;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;

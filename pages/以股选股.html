@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>以股选股 - 力矩量化选股平台</title>
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="/static/echarts.min.js"></script>
+<script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -81,13 +82,14 @@
     <span class="brand-text">力矩量化选股平台</span>
   </a>
   <nav>
-    <a href="/#strategies">选股策略</a>
+    <a href="/strategy">选股策略</a>
     <a href="/backtest">策略回测与分析</a>
     <a href="/market-overview">大盘指标概览</a>
     <a href="/industry-heat">行业热度</a>
     <a href="/my_stocks">我的股票池</a>
-    <a href="/stock-detail">个股详情</a>
+    <a href="/monitor">股票监控</a>
     <a href="/analyzer">智能分析</a>
+    <a href="/stock-detail">个股详情</a>
     <a href="/etf">ETF专区</a>
     <a href="/cron">数据同步与监控</a>
     <a href="/about">关于力矩量化</a>

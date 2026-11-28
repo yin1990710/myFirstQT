@@ -7,7 +7,10 @@
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <title>个股数据详情 - 力矩量化选股平台</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="/static/echarts.min.js"></script>
+<script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
+<script src="/static/monitor_alert.js"></script>
+<script src="/static/add_to_pool.js"></script>
 <style>
   * { box-sizing: border-box; }
   body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; margin: 24px;
@@ -81,15 +84,38 @@
   .pager button.active { background: #1a73e8; border-color: #1a73e8; color: #fff; cursor: default; }
   .pager button:disabled { color: #bbb; cursor: not-allowed; }
 
-  /* 行点击展开K线 */
+  /* 行点击弹出K线浮层 */
   tbody tr.stock-row { cursor: pointer; }
   tbody tr.stock-row:hover td { background: #eef4ff; }
-  tbody tr.stock-row.open td { background: #e3edff; }
   tbody tr.stock-row td:first-child::before { content: '▸ '; color: #1a73e8; font-size: 10px; }
-  tbody tr.stock-row.open td:first-child::before { content: '▾ '; }
-  tr.kline-sub td { background: #f7faff; padding: 10px 16px; }
-  tr.kline-sub .kline-box { width: 100%; height: 360px; }
-  tr.kline-sub .kline-loading { text-align: center; color: #1a73e8; padding: 30px; }
+  .kline-loading { text-align: center; color: #8a94a6; padding: 30px; }
+  /* K线浮层 */
+  .kline-modal { position: fixed; inset: 0; z-index: 2000; display: none;
+                 align-items: center; justify-content: center; }
+  .kline-modal-mask { position: absolute; inset: 0; background: rgba(0,0,0,.65); }
+  .kline-modal-card { position: relative; background: #0b0f14; border: 1px solid #2a323d;
+                      border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.6);
+                      width: min(1100px, 92vw); height: min(660px, 84vh);
+                      display: flex; flex-direction: column; overflow: hidden;
+                      animation: klinePop .18s ease-out; }
+  @keyframes klinePop { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: scale(1); } }
+  .kline-modal-head { display: flex; align-items: center; justify-content: space-between;
+                      padding: 10px 14px; border-bottom: 1px solid #1e252f; }
+  .kline-modal-title { color: #e6e9ef; font-size: 14px; font-weight: 600; }
+  .kline-modal-close { background: none; border: none; color: #9aa4b2; font-size: 22px;
+                       line-height: 1; cursor: pointer; padding: 0 4px; }
+  .kline-modal-close:hover { color: #fff; }
+  .kline-modal-actions { display: flex; align-items: center; gap: 10px; }
+  .kline-modal-sr { background: #1b2430; border: 1px solid #2f3a48; color: #c9d4e3; font-size: 12px;
+                    padding: 2px 8px; border-radius: 4px; cursor: pointer; line-height: 18px; }
+  .kline-modal-sr:hover { background: #243141; color: #fff; }
+  .kline-modal-sr.added { color: #34c759; }
+  .kline-modal-fs { background: none; border: none; color: #9aa4b2; font-size: 17px;
+                    line-height: 1; cursor: pointer; padding: 0 4px; }
+  .kline-modal-fs:hover { color: #fff; }
+  /* 全屏态：卡片铺满视口 */
+  .kline-modal-card.is-full { width: 100vw; height: 100vh; border-radius: 0; border: none; }
+  .kline-modal-body { flex: 1; position: relative; min-height: 0; }
 </style>
 </head>
 <body>
@@ -99,13 +125,14 @@
     <span class="brand-text">力矩量化选股平台</span>
   </a>
   <nav>
-    <a href="/#strategies">选股策略</a>
+    <a href="/strategy">选股策略</a>
     <a href="/backtest">策略回测与分析</a>
     <a href="/market-overview">大盘指标概览</a>
     <a href="/industry-heat">行业热度</a>
     <a href="/my_stocks">我的股票池</a>
-    <a href="/stock-detail" class="active">个股详情</a>
+    <a href="/monitor">股票监控</a>
     <a href="/analyzer">智能分析</a>
+    <a href="/stock-detail" class="active">个股详情</a>
     <a href="/etf">ETF专区</a>
     <a href="/cron">数据同步与监控</a>
     <a href="/about">关于力矩量化</a>
@@ -192,6 +219,25 @@
 </div>
 
 <div class="pager" id="pager"></div>
+
+<!-- K线浮层 -->
+<div class="kline-modal" id="klineModal">
+  <div class="kline-modal-mask" data-close-kline></div>
+  <div class="kline-modal-card">
+    <div class="kline-modal-head">
+      <span class="kline-modal-title" id="klineModalTitle">K线</span>
+      <div class="kline-modal-actions">
+        <button class="kline-modal-sr" type="button" id="addToPoolBtn" title="加入我的股票池">加入我的股票池</button>
+        <button class="kline-modal-sr" type="button" id="monitorAlertBtn" title="设置监控预警">监控预警</button>
+        <button class="kline-modal-sr" type="button" data-sr-add="res" title="新增压力线">+ 压力</button>
+        <button class="kline-modal-sr" type="button" data-sr-add="sup" title="新增支撑线">+ 支撑</button>
+        <button class="kline-modal-fs" type="button" title="全屏">⛶</button>
+        <button class="kline-modal-close" type="button" data-close-kline title="关闭">×</button>
+      </div>
+    </div>
+    <div class="kline-modal-body" id="klineModalBody"></div>
+  </div>
+</div>
 
 <script>
 const PAGE_SIZE = 20;
@@ -377,7 +423,7 @@ function renderBody() {
   } else {
     tbody.innerHTML = pageData.map(r => {
       const code = (r.ts_code || '').replace(/'/g, "\\'");
-      return '<tr class="stock-row" onclick="toggleKline(event,this,\'' + code + '\')">'
+      return '<tr class="stock-row" onclick="openKlineModal(event,this,\'' + code + '\')">'
       + `<td><input type="checkbox" class="row-cb" data-code="${r.ts_code||''}" data-name="${(r.stock_name||'').replace(/"/g,'&quot;')}" data-date="${r.trade_date||''}"></td>`
       + COLS.map(([k, , , digits, isPct, showPlus]) => {
         let v = r[k];
@@ -414,48 +460,405 @@ function renderPager(total, pages) {
   });
 }
 
-// ---------- 行点击展开近120日K线 ----------
+// ---------- 行点击弹出近400日K线浮层 ----------
 const KLINE_SUB_COLSPAN = COLS.length + 1;   // checkbox + 数据列
-let _klineCharts = {};                       // code -> echarts 实例（避免重复初始化）
+let _klineCharts = {};                       // code -> echarts 实例
+const klineModal = document.getElementById('klineModal');
+const klineModalBody = document.getElementById('klineModalBody');
+const klineModalTitle = document.getElementById('klineModalTitle');
+let _klineModalCode = null;                  // 当前浮层展示的股票代码
+let _klineModalName = '';                    // 当前浮层展示的股票名称（监控预警用）
+let _klineModalDate = '';                    // 当前浮层最新交易日（加入股票池用）
 
-function toggleKline(ev, trEl, code){
-  if (ev && ev.target && ev.target.tagName === 'INPUT') return;   // 点checkbox不展开
-  const open = trEl.classList.toggle('open');
-  const next = trEl.nextElementSibling;
-  if(open){
-    if(next && next.classList.contains('kline-sub')){
-      next.style.display = '';
-      return;
-    }
-    const sub = document.createElement('tr');
-    sub.className = 'kline-sub';
-    sub.innerHTML = `<td colspan="${KLINE_SUB_COLSPAN}"><div class="kline-loading">加载K线…</div></td>`;
-    trEl.parentNode.insertBefore(sub, trEl.nextSibling);
-    loadKline(code, sub);
-  }else{
-    if(next && next.classList.contains('kline-sub')) next.style.display = 'none';
+function openKlineModal(ev, trEl, code){
+  if (ev && ev.target && ev.target.tagName === 'INPUT') return;   // 点checkbox不弹层
+  const cb = trEl.querySelector('input.row-cb');
+  const name = (cb && cb.dataset.name) || '';
+  closeKlineModal();
+  _klineModalCode = code;
+  _klineModalName = name;
+  if (window.AddToPool) AddToPool.reset();
+  klineModalTitle.textContent = (name ? name + ' ' : '') + code + ' 近400日K线';
+  klineModalBody.innerHTML = '<div class="kline-loading">加载K线…</div>';
+  klineModal.style.display = 'flex';
+  loadKline(code);
+}
+
+// 【监控预警】按钮：对当前浮层股票配置预警规则
+document.getElementById('monitorAlertBtn').addEventListener('click', function () {
+  if (!_klineModalCode || !window.MonitorAlert) return;
+  MonitorAlert.open({ ts_code: _klineModalCode, stock_name: _klineModalName });
+});
+
+// 右上角：加入我的股票池
+document.getElementById('addToPoolBtn').addEventListener('click', function () {
+  if (!_klineModalCode || !window.AddToPool) return;
+  AddToPool.add({ ts_code: _klineModalCode, stock_name: _klineModalName,
+                  trade_date: _klineModalDate, button: this });
+});
+
+// 关闭浮层：把当前压力/支撑线保存到数据库（失败仅 console 警告）
+function saveSrLevels(){
+  const code = _klineModalCode;
+  const chart = code ? _klineCharts[code] : null;
+  if (!chart || !code) return;   // 浮层没打开过图表则不请求
+  try {
+    const opt = chart.getOption();
+    const data = (opt.series && opt.series[0] && opt.series[0].markLine
+                  && opt.series[0].markLine.data) || [];
+    const resistance = [], support = [];
+    data.forEach(d => {
+      let v = d && d.yAxis;
+      if (Array.isArray(v)) v = v[1];
+      if (typeof v !== 'number' || !isFinite(v)) return;
+      const color = (d.lineStyle && d.lineStyle.color) || '';
+      if (color === '#e11d48') resistance.push(+v.toFixed(2));
+      else if (color === '#2f81f7') support.push(+v.toFixed(2));
+    });
+    if (!resistance.length && !support.length) return;   // 没有线则不请求
+    fetch('/api/stock_sr_levels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, resistance, support })
+    }).then(r => { if (!r.ok) console.warn('[sr-levels] 保存失败 HTTP ' + r.status); })
+      .catch(err => console.warn('[sr-levels] 保存失败', err));
+  } catch (err) {
+    console.warn('[sr-levels] 保存失败', err);
   }
 }
 
-function loadKline(code, subEl){
-  fetch('/api/kline?code=' + encodeURIComponent(code))
-    .then(r => r.json()).then(d => {
-      if(d.error){ subEl.innerHTML = `<td colspan="${KLINE_SUB_COLSPAN}" class="empty">${d.error}</td>`; return; }
-      subEl.innerHTML = `<td colspan="${KLINE_SUB_COLSPAN}"><div class="kline-box" id="kl_${code}"></div></td>`;
-      renderKlineChart('kl_' + code, d, code);
-    }).catch(() => {
-      subEl.innerHTML = `<td colspan="${KLINE_SUB_COLSPAN}" class="empty">K线加载失败</td>`;
-    });
+// 关闭浮层并销毁图表
+function closeKlineModal(){
+  saveSrLevels();
+  var __card = document.querySelector('.kline-modal-card');
+  if (__card) __card.classList.remove('is-full');
+  var __fsb = document.querySelector('.kline-modal-fs');
+  if (__fsb) { __fsb.textContent = '⛶'; __fsb.title = '全屏'; }
+  if (_klineModalCode && _klineCharts[_klineModalCode]) {
+    _klineCharts[_klineModalCode].dispose();
+    delete _klineCharts[_klineModalCode];
+  }
+  _klineModalCode = null;
+  klineModalBody.innerHTML = '';
+  klineModal.style.display = 'none';
 }
 
-function renderKlineChart(domId, d, code){
+async function loadKline(code){
+  try {
+    const d = await fetch('/api/kline?code=' + encodeURIComponent(code)).then(r => r.json());
+    if(d.error){ klineModalBody.innerHTML = `<div class="kline-loading">${d.error}</div>`; return; }
+    if (_klineModalCode !== code) return;   // 已切换到其他股票则忽略
+    _klineModalDate = (d.klines && d.klines.length) ? d.klines[d.klines.length - 1].date : '';
+    // 优先读取数据库保存的压力/支撑位
+    const sr = await fetch('/api/stock_sr_levels?code=' + encodeURIComponent(code))
+      .then(r => r.json()).catch(() => null);
+    if (_klineModalCode !== code) return;
+    klineModalBody.innerHTML = `<div class="kline-box" id="kl_${code}" style="width:100%;height:100%"></div>`;
+    renderKlineChart('kl_' + code, d, code, sr);
+    // 浮层已可见，延迟校正图表尺寸
+    setTimeout(() => { const c = _klineCharts[code]; if (c) c.resize(); }, 30);
+  } catch (e) {
+    klineModalBody.innerHTML = '<div class="kline-loading">K线加载失败</div>';
+  }
+}
+
+// 关闭：点遮罩 / 关闭按钮 / ESC
+klineModal.addEventListener('click', e => {
+  if (e.target.closest('[data-close-kline]')) closeKlineModal();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeKlineModal(); });
+
+function computeSupportResistance(kdata) {
+  if (!kdata || kdata.length < 15) return { resistance: [], support: [] };
+  const n = kdata.length;
+  const lastClose = kdata[n - 1][1];
+  const win = 3;
+  const highs = [], lows = [];
+  for (let i = win; i < n - win; i++) {
+    const h = kdata[i][3], l = kdata[i][2];
+    let isMax = true, isMin = true;
+    for (let j = 1; j <= win; j++) {
+      if (kdata[i - j][3] >= h || kdata[i + j][3] >= h) isMax = false;
+      if (kdata[i - j][2] <= l || kdata[i + j][2] <= l) isMin = false;
+    }
+    if (isMax) highs.push(h);
+    if (isMin) lows.push(l);
+  }
+  const upper = lastClose * 1.35, lower = lastClose * 0.65;
+  const resRaw = highs.filter(h => h > lastClose && h <= upper).sort((a, b) => a - b).slice(0, 3);
+  const supRaw = lows.filter(l => l < lastClose && l >= lower).sort((a, b) => b - a).slice(0, 3);
+  function merge(arr) {
+    const out = [];
+    for (const v of arr) {
+      if (out.length && Math.abs(out[out.length - 1] - v) / v < 0.025)
+        out[out.length - 1] = (out[out.length - 1] + v) / 2;
+      else out.push(v);
+    }
+    return out.slice(0, 3);
+  }
+  return { resistance: merge(resRaw), support: merge(supRaw) };
+}
+
+function setupDraggableMarkLines(chart, seriesIdx) {
+  if (!chart) return;
+  var RES = '#e11d48', SUP = '#2f81f7';
+  var BAND = 28;              // 抓取带高度（像素）
+  var dom = chart.getDom();
+  var layer = null, items = [], drag = null;
+
+  function axis() { return chart.getModel().getComponent('yAxis', 0).axis; }
+  function gridRect() {
+    var g = chart.getModel().getComponent('grid', 0);
+    return (g && g.coordinateSystem && g.coordinateSystem.getRect) ? g.coordinateSystem.getRect() : null;
+  }
+  function markData() {
+    var s = chart.getOption().series[seriesIdx || 0];
+    return (s && s.markLine && s.markLine.data) ? s.markLine.data : null;
+  }
+  function kindOf(d) {
+    var c = (d.lineStyle && d.lineStyle.color) || '';
+    return c === RES ? 'res' : (c === SUP ? 'sup' : null);
+  }
+  function _num(x) {
+    if (Object.prototype.toString.call(x) === '[object Array]') x = x[1];
+    return (typeof x === 'number' && isFinite(x)) ? x : null;
+  }
+  // 值 → 屏幕像素（与 markLine 实际渲染位置一致）
+  function yOfValue(v) { return _num(chart.convertToPixel({ yAxisIndex: 0 }, v)); }
+  // 屏幕像素 → 值
+  function pxToVal(py) { return _num(chart.convertFromPixel({ yAxisIndex: 0 }, py)); }
+  function applyValue(dataIdx, kind, v) {
+    var data = markData();
+    if (!data || !data[dataIdx]) return;
+    var d = data[dataIdx];
+    d.yAxis = +Number(v).toFixed(2);
+    d.label = {
+      formatter: (kind === 'res' ? '压力 ' : '支撑 ') + d.yAxis.toFixed(2),
+      color: kind === 'res' ? RES : SUP, fontSize: 9,
+      position: kind === 'res' ? 'insideEndTop' : 'insideEndBottom'
+    };
+    chart.setOption({ series: [{ markLine: { symbol: ['none', 'none'], data: data } }] });
+  }
+  function setWidth(dataIdx, w) {
+    var data = markData();
+    if (!data || !data[dataIdx]) return;
+    data[dataIdx].lineStyle = data[dataIdx].lineStyle || {};
+    data[dataIdx].lineStyle.width = w;
+    chart.setOption({ series: [{ markLine: { symbol: ['none', 'none'], data: data } }] });
+  }
+
+  function build() {
+    dom.style.position = 'relative';
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:9;pointer-events:none;';
+      dom.appendChild(layer);
+    }
+    layer.innerHTML = '';
+    items = [];
+    var g = gridRect(), a = axis(), data = markData();
+    if (!g || !a || !data) return;
+    for (var i = 0; i < data.length; i++) {
+      var d = data[i], kind = kindOf(d);
+      if (d.yAxis == null || !kind) continue;
+      var py = yOfValue(d.yAxis);
+      if (typeof py !== 'number' || !isFinite(py)) continue;
+      var el = document.createElement('div');
+      el.style.cssText = 'position:absolute;left:' + g.x + 'px;top:' + (py - BAND / 2) + 'px;width:' + g.width +
+                         'px;height:' + BAND + 'px;cursor:ns-resize;pointer-events:auto;';
+      el._sr = { dataIdx: i, kind: kind };
+      // 右键呼出「删除这条线」菜单
+      (function (idx) {
+        el.addEventListener('contextmenu', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          showLineMenu(ev, idx);
+        });
+      })(i);
+      el.addEventListener('pointerdown', onDown);
+      el.addEventListener('pointerenter', function () { setWidth(this._sr.dataIdx, 3); });
+      el.addEventListener('pointerleave', function () { if (!drag) setWidth(this._sr.dataIdx, 1.6); });
+      layer.appendChild(el);
+      items.push({ el: el, dataIdx: i, kind: kind });
+    }
+    console.log('[sr-drag] 覆盖层=' + items.length);
+  }
+
+  // 找到离鼠标最近的那条线（用于窗口捕获兜底）
+  function nearest(py) {
+    var a = axis(), data = markData();
+    if (!a || !data) return null;
+    var best = null, bestDist = Infinity;
+    for (var i = 0; i < data.length; i++) {
+      var d = data[i], kind = kindOf(d);
+      if (d.yAxis == null || !kind) continue;
+      var y = yOfValue(d.yAxis);
+      if (typeof y !== 'number' || !isFinite(y)) continue;
+      var dist = Math.abs(py - y);
+      if (dist <= BAND / 2 + 8 && dist < bestDist) { bestDist = dist; best = { dataIdx: i, kind: kind }; }
+    }
+    return best;
+  }
+
+  function startDrag(it) {
+    drag = { dataIdx: it.dataIdx, kind: it.kind, el: null };
+    for (var k = 0; k < items.length; k++) {
+      if (items[k].dataIdx === it.dataIdx) drag.el = items[k].el;
+    }
+    console.log('[sr-drag] 开始拖拽 idx=' + it.dataIdx);
+  }
+
+  function onDown(ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    var it = ev.currentTarget._sr;
+    if (!it) return;
+    startDrag(it);
+  }
+
+  function onMove(ev) {
+    if (!drag) return;
+    var r = dom.getBoundingClientRect();
+    var __k = r.width ? (r.width / (dom.clientWidth || r.width)) : 1;   // 全屏缩放补偿
+    var py = (ev.clientY - r.top) / __k;
+    var v = pxToVal(py);
+    if (v == null) return;
+    if (drag.el) drag.el.style.top = (py - BAND / 2) + 'px';
+    applyValue(drag.dataIdx, drag.kind, v);
+    ev.preventDefault();
+  }
+  function onUp() {
+    if (!drag) return;
+    var idx = drag.dataIdx;
+    drag = null;
+    setWidth(idx, 1.6);
+    build();
+  }
+
+  // 新增一条压力/支撑线（默认放在最近收盘价上下 5%）
+  function addLine(kind) {
+    var data = markData();
+    if (!data) return;
+    var opt = chart.getOption();
+    var kd = (opt.series && opt.series[seriesIdx || 0] && opt.series[seriesIdx || 0].data) || [];
+    var last = kd.length ? kd[kd.length - 1] : null;
+    var base = Array.isArray(last) ? Number(last[1]) : NaN;
+    if (!isFinite(base)) {
+      for (var k = 0; k < data.length; k++) {
+        if (typeof data[k].yAxis === 'number' && isFinite(data[k].yAxis)) { base = data[k].yAxis; break; }
+      }
+    }
+    if (!isFinite(base)) return;
+    var v = +(kind === 'res' ? base * 1.05 : base * 0.95).toFixed(2);
+    data.push({
+      yAxis: v, symbol: 'none', silent: true,
+      lineStyle: { color: kind === 'res' ? RES : SUP, type: 'solid', width: 1.6 },
+      label: { formatter: (kind === 'res' ? '压力 ' : '支撑 ') + v.toFixed(2),
+               color: kind === 'res' ? RES : SUP, fontSize: 9,
+               position: kind === 'res' ? 'insideEndTop' : 'insideEndBottom' }
+    });
+    applyMarkData(data);
+    build();
+  }
+
+  // 删除指定索引的线（先清空再写入，避免 ECharts 按索引合并导致线残留）
+  function removeLine(idx) {
+    var data = markData();
+    if (!data || !data[idx]) return;
+    data.splice(idx, 1);
+    applyMarkData(data);
+    build();
+  }
+  // 用 replaceMerge 整体替换 series，确保被删的线彻底从图中移除
+  // （ECharts 默认按索引合并 markLine.data，删掉末尾项会残留图元）
+  function applyMarkData(data) {
+    var opt = chart.getOption();
+    var idx0 = seriesIdx || 0;
+    var series = (opt.series || []).map(function (s, i) {
+      if (i !== idx0) return s;
+      var c = {};
+      for (var k in s) { if (Object.prototype.hasOwnProperty.call(s, k)) c[k] = s[k]; }
+      c.markLine = { symbol: ['none', 'none'], data: data };
+      return c;
+    });
+    chart.setOption({ series: series }, { replaceMerge: ['series'] });
+  }
+
+  chart.__srAdd = addLine;
+  chart.__srRemove = removeLine;
+
+  // 右键菜单（删除当前线）
+  var lineMenu = null;
+  function hideLineMenu() {
+    if (lineMenu && lineMenu.parentNode) lineMenu.parentNode.removeChild(lineMenu);
+    lineMenu = null;
+  }
+  function showLineMenu(ev, idx) {
+    hideLineMenu();
+    lineMenu = document.createElement('div');
+    lineMenu.style.cssText = 'position:fixed;z-index:3000;background:#1b2430;border:1px solid #2f3a48;' +
+                             'border-radius:6px;padding:4px 0;box-shadow:0 6px 18px rgba(0,0,0,.55);' +
+                             'font-size:12px;color:#e6e9ef;';
+    lineMenu.style.left = ev.clientX + 'px';
+    lineMenu.style.top = ev.clientY + 'px';
+    var item = document.createElement('div');
+    item.textContent = '删除这条线';
+    item.style.cssText = 'padding:6px 16px;cursor:pointer;white-space:nowrap;';
+    item.addEventListener('mouseenter', function () { item.style.background = '#243141'; });
+    item.addEventListener('mouseleave', function () { item.style.background = ''; });
+    // 用 pointerdown 触发删除：click 可能因菜单被移除而丢失
+    item.addEventListener('pointerdown', function (e2) {
+      e2.stopPropagation(); e2.preventDefault();
+      hideLineMenu();
+      removeLine(idx);
+    });
+    lineMenu.appendChild(item);
+    document.body.appendChild(lineMenu);
+    // 点菜单以外的地方才关闭（延迟注册，避免被本次右键立即关掉）
+    setTimeout(function () {
+      document.addEventListener('pointerdown', function onDoc(ev) {
+        if (lineMenu && lineMenu.contains(ev.target)) return;   // 点菜单本身不关
+        hideLineMenu();
+        document.removeEventListener('pointerdown', onDoc, true);
+      }, true);
+    }, 0);
+  }
+
+  hideLineMenu();
+  chart.__srHideMenu = hideLineMenu;
+
+  // 兜底：window 捕获阶段监听按下，元素级 stopPropagation 也挡不住
+  window.addEventListener('pointerdown', function (ev) {
+    if (!ev.target || !dom.contains(ev.target)) return;   // 只处理本图表内的事件
+    var r = dom.getBoundingClientRect();
+    var __k = r.width ? (r.width / (dom.clientWidth || r.width)) : 1;   // 全屏缩放补偿
+    var py = (ev.clientY - r.top) / __k;
+    var hit = nearest(py);
+    console.log('[sr-drag] 指针按下 target=' + ev.target.tagName + ' py=' + py.toFixed(1) +
+                ' hit=' + (hit ? hit.dataIdx : 'null') + ' dragNow=' + (!!drag));
+    if (drag || ev.button !== 0 || !hit) return;
+    startDrag(hit);
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
+  window.addEventListener('pointermove', onMove, true);
+  window.addEventListener('pointerup', onUp, true);
+  window.addEventListener('pointercancel', onUp, true);
+
+  build();
+  console.log('[sr-drag] 就绪：覆盖层 + window捕获兜底');
+  chart.on('dataZoom', function () { setTimeout(build, 0); });
+  window.addEventListener('resize', function () { setTimeout(build, 60); });
+}
+
+function renderKlineChart(domId, d, code, srLevels){
   const rows = (d.klines || []).map((k, i) => ({
     ...k,
     vol: d.vols ? d.vols[i] : null,
     amount: d.amounts ? d.amounts[i] : null,   // 千元
   }));
-  // 只取最近120日
-  const recent = rows.slice(-120);
+  // 只取最近400日
+  const recent = rows.slice(-400);
   if(!recent.length) return;
   const dates = recent.map(k => k.date);
   const candle = recent.map(k => k.ohlc);
@@ -463,16 +866,50 @@ function renderKlineChart(domId, d, code){
     const up = k.ohlc[1] >= k.ohlc[0];
     return { value: k.vol, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
   });
+  // 左上角基础指标：总市值 / TTM PE（stock_daily_basic_info_t）
+  const basicTxt = (function () {
+    const b = d.basic || {};
+    const mv = (b.total_mv_yi != null) ? Number(b.total_mv_yi).toFixed(2) + '亿元' : '—';
+    const pe = (b.pe_ttm != null && isFinite(b.pe_ttm)) ? Number(b.pe_ttm).toFixed(2) : '—';
+    return '总市值 ' + mv + '　TTM PE ' + pe;
+  })();
+  // 400日最高/最低点标注：向左箭头 + 交易日与价格
+  const extremeMarks = (function () {
+    let hi = -1, lo = -1;
+    recent.forEach(function (k, i) {
+      const h = k.ohlc && k.ohlc[3], l = k.ohlc && k.ohlc[2];
+      if (h == null || l == null) return;
+      if (hi < 0 || h > recent[hi].ohlc[3]) hi = i;
+      if (lo < 0 || l < recent[lo].ohlc[2]) lo = i;
+    });
+    const mk = function (idx, price, dy) {
+      const nearRight = idx >= dates.length - 8;   // 靠近右边界时标注放左侧，避免超出画布
+      return {
+        coord: [dates[idx], price],
+        symbol: 'arrow', symbolSize: 8,
+        symbolRotate: nearRight ? 90 : 270,
+        symbolOffset: [nearRight ? -10 : 10, dy],
+        itemStyle: { color: '#cfd8e3' },
+        label: { show: true, position: nearRight ? 'left' : 'right', color: '#cfd8e3',
+                 fontSize: 10, formatter: dates[idx] + '  ' + price.toFixed(2) }
+      };
+    };
+    const out = [];
+    if (hi >= 0) out.push(mk(hi, recent[hi].ohlc[3], -4));
+    if (lo >= 0) out.push(mk(lo, recent[lo].ohlc[2], 4));
+    return out;
+  })();
   const el = document.getElementById(domId);
   if(!el) return;
   let chart = _klineCharts[code];
   if(chart){ chart.dispose(); }
-  chart = echarts.init(el);
+  chart = echarts.init(el, 'dark');
   _klineCharts[code] = chart;
   chart.setOption({
     animation: false,
-    title: { text: `${d.stock_name || code} 近${recent.length}日K线`, left: 10, top: 4,
-             textStyle: { fontSize: 13, fontWeight: 600, color: '#174ea6' } },
+    backgroundColor: '#000',
+    title: { text: `${d.stock_name || code} 近${recent.length}日K线　　${basicTxt}`, left: 10, top: 4,
+             textStyle: { fontSize: 12, color: '#9aa4b2' } },
     grid: [
       { left: 62, right: 24, top: 40, height: '58%' },
       { left: 62, right: 24, top: '74%', height: '16%' }
@@ -511,10 +948,35 @@ function renderKlineChart(domId, d, code){
     series: [
       { name: '日K', type: 'candlestick', data: candle, xAxisIndex: 0, yAxisIndex: 0,
         itemStyle: { color: '#d93025', color0: '#0f9d58',
-                     borderColor: '#d93025', borderColor0: '#0f9d58' } },
+                     borderColor: '#d93025', borderColor0: '#0f9d58' },
+        markPoint: { silent: true, data: extremeMarks },
+        markLine: (function() {
+          // 优先使用数据库保存的压力/支撑位，两者均为空才回退计算
+          const dbRes = (srLevels && Array.isArray(srLevels.resistance)) ? srLevels.resistance : [];
+          const dbSup = (srLevels && Array.isArray(srLevels.support)) ? srLevels.support : [];
+          // 初始不自动生成压力/支撑线：只展示已保存的或用户手动新增的线
+          const resistance = dbRes;
+          const support = dbSup;
+          const data = [];
+          resistance.forEach(y => data.push({
+            yAxis: y, symbol: 'none', silent: true,
+            lineStyle: { color: '#e11d48', type: 'solid', width: 1.6 },
+            label: { formatter: '压力 ' + y.toFixed(2), color: '#e11d48', fontSize: 9,
+                     position: 'insideEndTop' }
+          }));
+          support.forEach(y => data.push({
+            yAxis: y, symbol: 'none', silent: true,
+            lineStyle: { color: '#2f81f7', type: 'solid', width: 1.6 },
+            label: { formatter: '支撑 ' + y.toFixed(2), color: '#2f81f7', fontSize: 9,
+                     position: 'insideEndBottom' }
+          }));
+          return data.length ? { symbol: ['none', 'none'], data } : undefined;
+        })()
+      },
       { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1, barWidth: '70%' }
     ]
   });
+  setupDraggableMarkLines(chart, 0);
 }
 
 // ---------- 进度条 ----------
@@ -664,6 +1126,83 @@ exportBtn.addEventListener('click', exportCsv);
 })();
 renderHead();
 doQuery();
+</script>
+<script>
+// K线浮层：全屏切换（整张图等比例缩放）
+(function () {
+  var modal = document.getElementById('klineModal');
+  if (!modal) return;
+  var card = modal.querySelector('.kline-modal-card');
+  var btn = modal.querySelector('.kline-modal-fs');
+  var body = modal.querySelector('.kline-modal-body');
+  if (!card || !btn || !body) return;
+
+  var box = null, baseW = 0, baseH = 0;
+
+  function applyScale() {
+    if (!box || !card.classList.contains('is-full')) return;
+    var head = modal.querySelector('.kline-modal-head');
+    var hh = head ? head.getBoundingClientRect().height : 0;
+    var s = Math.min(window.innerWidth / baseW, (window.innerHeight - hh) / baseH);
+    box.style.transform = 'scale(' + s + ')';
+  }
+  function enterFull() {
+    box = body.firstElementChild;
+    if (!box) return;
+    baseW = box.clientWidth || body.clientWidth || 1000;
+    baseH = box.clientHeight || body.clientHeight || 600;
+    box.style.width = baseW + 'px';
+    box.style.height = baseH + 'px';
+    box.style.flex = '0 0 auto';
+    box.style.transformOrigin = 'center center';
+    body.style.display = 'flex';
+    body.style.alignItems = 'center';
+    body.style.justifyContent = 'center';
+    applyScale();
+  }
+  function exitFull() {
+    if (box) {
+      box.style.transform = '';
+      box.style.width = '';
+      box.style.height = '';
+      box.style.flex = '';
+      box.style.transformOrigin = '';
+    }
+    body.style.display = '';
+    body.style.alignItems = '';
+    body.style.justifyContent = '';
+  }
+  function resizeCharts() {
+    body.querySelectorAll('div').forEach(function (d) {
+      var inst = (window.echarts && echarts.getInstanceByDom) ? echarts.getInstanceByDom(d) : null;
+      if (inst) inst.resize();
+    });
+  }
+  btn.addEventListener('click', function () {
+    var full = card.classList.toggle('is-full');
+    btn.textContent = full ? '❐' : '⛶';
+    btn.title = full ? '退出全屏' : '全屏';
+    if (full) enterFull(); else exitFull();
+    setTimeout(resizeCharts, 60);
+    setTimeout(resizeCharts, 320);
+  });
+  window.addEventListener('resize', function () { if (card.classList.contains('is-full')) applyScale(); });
+
+  // 顶部「+ 压力 / + 支撑」按钮
+  function activeChart() {
+    var b = modal.querySelector('.kline-modal-body');
+    if (!b) return null;
+    if (b._echart) return b._echart;
+    var el = b.firstElementChild;
+    return (el && window.echarts) ? echarts.getInstanceByDom(el) : null;
+  }
+  modal.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-sr-add]');
+    if (!btn) return;
+    var inst = activeChart();
+    if (inst && inst.__srAdd) inst.__srAdd(btn.getAttribute('data-sr-add'));
+  });
+})();
 </script>
 </body>
 </html>
