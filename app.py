@@ -759,61 +759,6 @@ def api_stock_analyzer_image_ocr():
     return jsonify({'ok': True, 'stocks': stocks, 'codes': codes})
 
 
-@app.route('/api/stock_detail')
-def api_stock_detail():
-    """返回单股单日完整字段快照 JSON（成交额/总市值/流通市值已换算为亿元，保留1位小数）。"""
-    code = request.args.get('code', '').strip()
-    date = request.args.get('date', '').strip()
-    if not code:
-        return jsonify({'error': '缺少 code 参数'}), 400
-    if not date:
-        return jsonify({'error': '缺少 date 参数'}), 400
-    from module_query_stock_detail import get_stock_detail
-    row = get_stock_detail(code, date)
-    if not row:
-        return jsonify({'error': f'未找到 {code} 在 {date} 的数据'}), 404
-    # 单位换算：amount 千元→亿元；total_mv/circ_mv 万元→亿元（均保留1位小数）
-    def _yi_yi(kv, divisor):  # 通用：千元/万元 → 亿元
-        return round(kv / divisor, 1) if kv is not None else None
-    return jsonify({
-        'ts_code':              row['ts_code'],
-        'stock_name':           row['stock_name'],
-        'trade_date':           row['trade_date'],
-        'short_strength_score': row['short_strength_score'],
-        'open':                 row['open'],
-        'close':                row['close'],
-        'pct_chg':              row['pct_chg'],
-        'amount_yi':            _yi_yi(row['amount'], 100000),
-        'turnover_rate_f':      row['turnover_rate_f'],
-        'pe':                   row['pe'],
-        'pe_ttm':               row['pe_ttm'],
-        'pb':                   row['pb'],
-        'total_mv_yi':          _yi_yi(row['total_mv'], 10000),
-        'circ_mv_yi':           _yi_yi(row['circ_mv'], 10000),
-        'dv_ttm':               row['dv_ttm'],
-        'ma5':                  row['ma5'],
-        'ma30':                 row['ma30'],
-    })
-
-
-@app.route('/api/stock_search')
-def api_stock_search():
-    """股票代码/名称联想补全，返回 {suggestions: [{ts_code, stock_name}, ...]}。"""
-    q = request.args.get('q', '').strip()
-    from module_query_stock_detail import search_stocks
-    return jsonify({'suggestions': search_stocks(q)})
-
-
-@app.route('/api/stock_latest_date')
-def api_stock_latest_date():
-    """返回该股最近一个交易日（YYYYMMDD），用于详情页日期框初始值/max。"""
-    code = request.args.get('code', '').strip()
-    if not code:
-        return jsonify({'error': '缺少 code 参数'}), 400
-    from module_query_stock_detail import get_latest_trade_date
-    return jsonify({'latest_date': get_latest_trade_date(code)})
-
-
 @app.route('/api/stock_list')
 def api_stock_list():
     """返回某交易日全市场股票列表 JSON（成交额/总市值/流通市值已换算为亿元，保留1位小数）。
@@ -1023,33 +968,81 @@ def market_overview():
     return send_from_directory(PAGE_DIR, '大盘指标概览.html')
 
 
-@app.route('/api/market_overview_metrics')
-def api_market_overview_metrics():
-    """返回大盘指标体系数据 JSON。
+# 头部核心指数概览 / 核心宽基ETF成交额口径（与 report_market_overview_metricx.py 保持一致）
+_OVERVIEW_INDEX_NAMES = [('000001.SH', '上证指数'), ('000688.SH', '科创50'),
+                         ('399006.SZ', '创业板指'), ('000985.CSI', '中证全指')]
+_OVERVIEW_ETF_CATEGORIES = [('000016.SH', '上证50ETF'), ('000300.SH', '沪深300ETF'),
+                            ('000905.SH', '中证500ETF'), ('000688.SH', '科创50ETF'),
+                            ('399006.SZ', '创业板ETF')]
 
-    无 date 参数：返回最新一次计算生成的 market_overview_metrics.json；
-    带 date=YYYYMMDD：从指标快照表 market_overview_metric_daily_t 查询指定交易日。
+
+def _fetch_market_overview_snapshot(conn, date):
+    """按交易日从快照表构建大盘指标响应（最新/历史共用同一数据通路）。
+
+    返回响应 dict；该交易日无指标记录时返回 None。
     """
-    date = (request.args.get('date') or '').strip()
-    if date:
-        if not re.fullmatch(r'\d{8}', date):
-            return jsonify({'error': '日期格式应为 YYYYMMDD'}), 400
-        conn = get_mysql_connection()
-        if not conn:
-            return jsonify({'error': '数据库连接失败'}), 500
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT metric_key, metric_group, metric_name, metric_value, metric_unit, "
-                "metric_source, metric_status, metric_note, update_time "
-                "FROM market_overview_metric_daily_t WHERE trade_date = %s "
-                "ORDER BY metric_key", (date,))
-            rows = cur.fetchall()
-            cur.close()
-        finally:
-            close_connection(conn)
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT metric_key, metric_group, metric_name, metric_value, metric_unit, "
+            "metric_source, metric_status, metric_note, update_time "
+            "FROM market_overview_metric_daily_t WHERE trade_date = %s "
+            "ORDER BY metric_key", (date,))
+        rows = cur.fetchall()
         if not rows:
-            return jsonify({'error': f'{date} 暂无指标数据（该日可能未运行计算或非交易日）'}), 404
+            return None
+
+        # 头部核心指数概览（index_daily_t 取当日数据）
+        indices = []
+        etf_amounts = {'trade_date': None, 'items': []}
+        try:
+            codes = [c for c, _ in _OVERVIEW_INDEX_NAMES]
+            ph = ','.join(['%s'] * len(codes))
+            cur.execute(
+                "SELECT ts_code, trade_date, close, `change`, pct_chg, amount "
+                f"FROM index_daily_t WHERE trade_date = %s AND ts_code IN ({ph})",
+                [date, *codes])
+            idx_rows = {r['ts_code']: r for r in cur.fetchall()}
+            for c, n in _OVERVIEW_INDEX_NAMES:
+                r = idx_rows.get(c)
+                if not r:
+                    continue
+                amt = r['amount']
+                indices.append({
+                    'ts_code': c, 'name': n, 'trade_date': str(r['trade_date']),
+                    'close': float(r['close']) if r['close'] is not None else None,
+                    'change': float(r['change']) if r['change'] is not None else None,
+                    'pct_chg': float(r['pct_chg']) if r['pct_chg'] is not None else None,
+                    # amount 单位千元 → 亿元
+                    'amount_yi': round(float(amt) / 100000, 1) if amt else None,
+                })
+
+            # 核心宽基ETF当日成交额（单只≥10亿，按跟踪指数分组加总；单位千元→亿元）
+            cur.execute(
+                "SELECT MAX(trade_date) AS d FROM etf_daily_t WHERE trade_date <= %s", (date,))
+            e = cur.fetchone()
+            etf_date = str(e['d']) if e and e['d'] else None
+            if etf_date:
+                ecodes = [c for c, _ in _OVERVIEW_ETF_CATEGORIES]
+                eph = ','.join(['%s'] * len(ecodes))
+                cur.execute(
+                    "SELECT b.index_code, COUNT(*) AS etf_cnt, SUM(d.amount) AS amount_qian "
+                    "FROM etf_daily_t d JOIN etf_basic_t b "
+                    "  ON d.ts_code = b.ts_code COLLATE utf8mb4_unicode_ci "
+                    f"WHERE d.trade_date = %s AND b.index_code IN ({eph}) AND d.amount >= %s "
+                    "GROUP BY b.index_code",
+                    [etf_date, *ecodes, 1000000])
+                erows = {r['index_code']: r for r in cur.fetchall()}
+                etf_amounts = {'trade_date': etf_date, 'items': [{
+                    'index_code': c, 'name': n,
+                    'etf_count': int(erows[c]['etf_cnt']) if c in erows else 0,
+                    'amount_yi': (round(float(erows[c]['amount_qian']) / 100000, 2)
+                                  if c in erows and erows[c]['amount_qian'] else None),
+                } for c, n in _OVERVIEW_ETF_CATEGORIES]}
+        except Exception:
+            indices = []
+            etf_amounts = {'trade_date': None, 'items': []}
+
         metrics = [{
             'key': r['metric_key'], 'group': r['metric_group'], 'name': r['metric_name'],
             'value': float(r['metric_value']) if r['metric_value'] is not None else None,
@@ -1058,13 +1051,52 @@ def api_market_overview_metrics():
         } for r in rows]
         ok_count = sum(1 for m in metrics if m['status'] == 'ok')
         updated = rows[0]['update_time']
-        return jsonify({
+        return {
             'trade_date': date,
             'generated_at': updated.strftime('%Y-%m-%d %H:%M:%S') if updated else '',
             'ok_count': ok_count, 'total_count': len(metrics), 'metrics': metrics,
-        })
+            'indices': indices, 'etf_amounts': etf_amounts,
+        }
+    finally:
+        cur.close()
 
-    # 最新：读计算脚本生成的 JSON
+
+@app.route('/api/market_overview_metrics')
+def api_market_overview_metrics():
+    """返回大盘指标体系数据 JSON。
+
+    最新与历史交易日统一走 market_overview_metric_daily_t 快照表：
+      - 无 date：自动取快照表最新交易日；
+      - date=YYYYMMDD：查询指定交易日；
+      - 快照表暂无数据时，最新口径回退读取 market_overview_metrics.json。
+    """
+    date = (request.args.get('date') or '').strip()
+    if date and not re.fullmatch(r'\d{8}', date):
+        return jsonify({'error': '日期格式应为 YYYYMMDD'}), 400
+
+    conn = get_mysql_connection()
+    if conn:
+        try:
+            if not date:
+                cur = conn.cursor()
+                try:
+                    cur.execute("SELECT MAX(trade_date) AS d FROM market_overview_metric_daily_t")
+                    row = cur.fetchone()
+                finally:
+                    cur.close()
+                date = str(row['d']) if row and row.get('d') else ''
+            if date:
+                payload = _fetch_market_overview_snapshot(conn, date)
+                if payload is not None:
+                    return jsonify(payload)
+                if request.args.get('date'):
+                    return jsonify({'error': f'{date} 暂无指标数据（该日可能未运行计算或非交易日）'}), 404
+        finally:
+            close_connection(conn)
+    elif request.args.get('date'):
+        return jsonify({'error': '数据库连接失败'}), 500
+
+    # 最新口径且快照表暂无数据：兼容读取计算脚本生成的 JSON
     path = os.path.join(PAGE_DIR, 'market_overview_metrics.json')
     if not os.path.exists(path):
         return jsonify({'error': '数据尚未生成，请先点击「刷新数据」'}), 404
@@ -2140,78 +2172,6 @@ def api_strategy_analysis():
     return jsonify({'strategies': data})
 
 
-@app.route('/api/strategy_analysis_cumulative')
-def api_strategy_analysis_cumulative():
-    """各策略选股的【按交易日累积】结果（实时聚合 strategy_selected_stock_daily_t）。
-
-    每个策略按交易日输出：
-      - 当日选股数 pick_count（含 T+10 未满、尚无涨幅的记录）
-      - 当日已结算样本数 gain_count、当日平均10日最大涨幅 avg_gain
-      - 截至当日的累积选股数 cum_count
-      - 截至当日累积样本的平均10日最大涨幅 cum_avg（多日累积股票平均涨幅）
-    strategy 字段为逗号分隔多策略串时，同一行归属到每个策略。
-    """
-    rows = query_db(
-        "SELECT strategy, selected_date, max_gain_10d "
-        "FROM strategy_selected_stock_daily_t ORDER BY selected_date")
-    if rows is None:
-        return jsonify({'error': '数据库连接失败'}), 500
-
-    dates = sorted({r['selected_date'] for r in rows if r.get('selected_date')})
-    # {strategy: {date: {'pick':n, 'gain_sum':x, 'gain_n':m}}}
-    sm = {}
-    for r in rows:
-        td = r.get('selected_date')
-        if not td:
-            continue
-        for s in (r.get('strategy') or '').split(','):
-            s = s.strip()
-            if not s:
-                continue
-            d = sm.setdefault(s, {}).setdefault(
-                td, {'pick': 0, 'gain_sum': 0.0, 'gain_n': 0})
-            d['pick'] += 1
-            g = r.get('max_gain_10d')
-            if g is not None:
-                d['gain_sum'] += float(g)
-                d['gain_n'] += 1
-
-    strategies = []
-    for name, daymap in sm.items():
-        daily, cum = [], []
-        cum_pick = 0
-        cum_gain_sum, cum_gain_n = 0.0, 0
-        for td in dates:
-            d = daymap.get(td)
-            if d is None:
-                # 该策略当日无选股：累积值沿用前期
-                cum.append({'date': td, 'cum_count': cum_pick,
-                            'cum_gain_count': cum_gain_n,
-                            'cum_avg': round(cum_gain_sum / cum_gain_n, 4) if cum_gain_n else None})
-                continue
-            cum_pick += d['pick']
-            cum_gain_sum += d['gain_sum']
-            cum_gain_n += d['gain_n']
-            daily.append({'date': td, 'pick_count': d['pick'],
-                          'gain_count': d['gain_n'],
-                          'avg_gain': round(d['gain_sum'] / d['gain_n'], 4) if d['gain_n'] else None})
-            cum.append({'date': td, 'cum_count': cum_pick,
-                        'cum_gain_count': cum_gain_n,
-                        'cum_avg': round(cum_gain_sum / cum_gain_n, 4) if cum_gain_n else None})
-        final_avg = round(cum_gain_sum / cum_gain_n, 4) if cum_gain_n else None
-        strategies.append({
-            'strategy': name,
-            'total_count': cum_pick,
-            'total_gain_count': cum_gain_n,
-            'final_avg': final_avg,
-            'latest_date': max(daymap.keys()),
-            'daily': daily,
-            'cum': cum,
-        })
-    strategies.sort(key=lambda x: (x['final_avg'] is None, -(x['final_avg'] or 0)))
-    return jsonify({'dates': dates, 'strategies': strategies})
-
-
 @app.route('/api/strategy_analysis_window')
 def api_strategy_analysis_window():
     """最近 N 个交易日窗口内各策略选股的 10 日平均最大涨幅/最大跌幅（动态实时计算）。
@@ -2737,96 +2697,6 @@ def _fmt_date(d):
     return f"{d[:4]}-{d[4:6]}-{d[6:8]}" if d and len(d) == 8 else d
 
 
-@app.route('/api/backtest_results')
-def api_backtest_results():
-    """查询已保存的回测结果（strategy_backtest_result_t），按策略名 + 日期筛选。
-
-    参数：
-      strategy:  策略名称（精确匹配 strategy_name，空则全部）
-      start_date: 起始日期 YYYYMMDD（筛选回测的 start_date >= 该值）
-      end_date:   结束日期 YYYYMMDD（筛选回测的 end_date <= 该值）
-
-    返回：
-      {runs: [{strategy_name, strategy_file, start_date, end_date, total_stocks,
-              valid_stocks, total_dates, avg_gain_10d, ... sharpe, run_time, ...}],
-       total: N}
-    """
-    strategy = request.args.get('strategy', '').strip()
-    start_date = request.args.get('start_date', '').strip()
-    end_date = request.args.get('end_date', '').strip()
-
-    sql = """
-        SELECT DISTINCT
-          strategy_name, strategy_file, start_date, end_date,
-          total_stocks, valid_stocks, total_dates,
-          avg_gain_10d, avg_gain_20d, avg_down_10d, avg_down_20d,
-          excess_sh, excess_sz, sharpe, sh_index_10d, sz_index_10d,
-          run_time, update_time
-        FROM strategy_backtest_result_t
-        WHERE 1=1
-    """
-    params = []
-    if strategy:
-        sql += " AND strategy_name = %s"
-        params.append(strategy)
-    if start_date:
-        sql += " AND start_date >= %s"
-        params.append(start_date)
-    if end_date:
-        sql += " AND end_date <= %s"
-        params.append(end_date)
-    sql += " ORDER BY run_time DESC"
-
-    rows = query_db(sql, params)
-    if rows is None:
-        return jsonify({'error': '数据库连接失败'}), 500
-
-    # Decimal/datetime → 可 JSON 序列化
-    for r in rows:
-        for k in ('avg_gain_10d', 'avg_gain_20d', 'avg_down_10d', 'avg_down_20d',
-                  'excess_sh', 'excess_sz', 'sharpe', 'sh_index_10d', 'sz_index_10d'):
-            if r.get(k) is not None:
-                r[k] = float(r[k])
-        if r.get('run_time'):
-            r['run_time'] = str(r['run_time'])
-        if r.get('update_time'):
-            r['update_time'] = str(r['update_time'])
-
-    return jsonify({'runs': rows, 'total': len(rows)})
-
-
-@app.route('/api/backtest_results_detail')
-def api_backtest_results_detail():
-    """查询某次回测的逐股明细。
-
-    参数：
-      strategy:  策略名称
-      start_date: 回测起始日期
-      end_date:   回测结束日期
-    """
-    strategy = request.args.get('strategy', '').strip()
-    start_date = request.args.get('start_date', '').strip()
-    end_date = request.args.get('end_date', '').strip()
-
-    sql = """
-        SELECT ts_code, stock_name, trade_date,
-               max_gain_10d, max_down_10d, max_gain_20d, max_down_20d
-        FROM strategy_backtest_result_t
-        WHERE strategy_name = %s AND start_date = %s AND end_date = %s
-        ORDER BY trade_date DESC, ts_code
-    """
-    rows = query_db(sql, [strategy, start_date, end_date])
-    if rows is None:
-        return jsonify({'error': '数据库连接失败'}), 500
-
-    for r in rows:
-        for k in ('max_gain_10d', 'max_down_10d', 'max_gain_20d', 'max_down_20d'):
-            if r.get(k) is not None:
-                r[k] = float(r[k])
-
-    return jsonify({'rows': rows, 'total': len(rows)})
-
-
 @app.route('/api/kline')
 def api_kline():
     """返回个股最近 KLINE_DAYS 个交易日前复权日K及策略选中标记。"""
@@ -3133,183 +3003,6 @@ def page_strategy_summary():
 def page_industry_heat():
     """股票行业短线热度分析页面。"""
     return send_from_directory(PAGE_DIR, '行业热度.html')
-
-
-@app.route('/industry-index')
-def page_industry_index():
-    """行业指数日K线页面（每行业总市值前10股票OHLC均值编制）。"""
-    return send_from_directory(PAGE_DIR, '行业指数K线.html')
-
-
-@app.route('/api/industry_index_list')
-def api_industry_index_list():
-    """返回所有行业指数名列表（前端联想数据源）。
-    可选参数 kw=关键字模糊匹配；返回 {boards:[board_name,...]}。
-    """
-    kw = request.args.get('kw', '').strip()
-    sql = "SELECT DISTINCT board_name FROM industry_index_daily_t"
-    params = []
-    if kw:
-        sql += " WHERE board_name LIKE %s"
-        params.append(f'%{kw}%')
-    sql += " ORDER BY board_name LIMIT 50"
-    rows = query_db(sql, params or None)
-    if rows is None:
-        return jsonify({'error': '数据库连接失败'}), 500
-    return jsonify({'boards': [r['board_name'] for r in rows]})
-
-
-@app.route('/api/industry_index')
-def api_industry_index():
-    """返回指定交易日所有行业指数当日数据（列表展示用）。
-
-    Query:
-      - trade_date: 交易日 YYYYMMDD，默认取最新有数据日
-      - board_name: 指数名称模糊匹配（可选）
-      - sort: 排序字段（默认 pct_chg），可选 pct_chg/close/open/high/low/stock_count/board_name
-      - order: asc/desc（默认 desc）
-    返回：{trade_date, rows:[{board_name,index_name,trade_date,open,high,low,close,pct_chg,stock_count}], total}
-    pct_chg 基于该行业前一交易日指数收盘价计算（窗口函数 LAG）。
-    """
-    from module_mysql_connection import get_mysql_connection, close_connection
-
-    board_name = request.args.get('board_name', '').strip()
-    sort_key = request.args.get('sort', 'pct_chg')
-    order = 'ASC' if request.args.get('order', 'desc').lower() == 'asc' else 'DESC'
-
-    sort_whitelist = {'pct_chg', 'close', 'open', 'high', 'low', 'stock_count', 'board_name'}
-    if sort_key not in sort_whitelist:
-        sort_key = 'pct_chg'
-    # board_name 按文本排序，强制 ASC 更直观
-    if sort_key == 'board_name':
-        order = 'ASC'
-
-    conn = get_mysql_connection()
-    if not conn:
-        return jsonify({'error': '数据库连接失败'}), 500
-    try:
-        with conn.cursor() as cur:
-            # 取最新交易日（若未指定）
-            trade_date = request.args.get('trade_date', '').strip()
-            if not trade_date:
-                cur.execute('SELECT MAX(trade_date) d FROM industry_index_daily_t')
-                row = cur.fetchone()
-                trade_date = row['d'] if row else ''
-            if not trade_date:
-                return jsonify({'trade_date': '', 'rows': [], 'total': 0})
-
-            # 窗口函数 LAG 计算每行业前一日收盘，得到 pct_chg；外层取指定日数据
-            where = "WHERE 1=1"
-            params = []
-            if board_name:
-                where += " AND board_name LIKE %s"
-                params.append(f'%{board_name}%')
-
-            cur.execute(f"""
-                SELECT board_name, index_name, trade_date,
-                       `open`, high, low, `close`, stock_count, pct_chg
-                FROM (
-                    SELECT board_name, index_name, trade_date,
-                           `open`, high, low, `close`, stock_count,
-                           CASE WHEN LAG(`close`) OVER w IS NOT NULL
-                                  AND LAG(`close`) OVER w > 0
-                                THEN ROUND((`close` - LAG(`close`) OVER w)
-                                          / LAG(`close`) OVER w * 100, 3)
-                                ELSE NULL
-                           END AS pct_chg
-                    FROM industry_index_daily_t
-                    {where}
-                    WINDOW w AS (PARTITION BY board_name ORDER BY trade_date)
-                ) t
-                WHERE trade_date = %s
-                ORDER BY {sort_key} {order}, board_name ASC
-            """, params + [trade_date])
-            rows = cur.fetchall()
-
-        return jsonify({
-            'trade_date': trade_date,
-            'rows': rows,
-            'total': len(rows),
-        })
-    finally:
-        close_connection(conn)
-
-
-@app.route('/api/industry_index_dates')
-def api_industry_index_dates():
-    """返回所有有数据的交易日（降序），供页面交易日下拉选择。"""
-    rows = query_db(
-        "SELECT DISTINCT trade_date FROM industry_index_daily_t ORDER BY trade_date DESC")
-    if rows is None:
-        return jsonify({'error': '数据库连接失败'}), 500
-    return jsonify({'dates': [r['trade_date'] for r in rows]})
-
-
-@app.route('/api/industry_index_kline')
-def api_industry_index_kline():
-    """返回指定行业指数的日K线数据（含 pct_chg）。
-    Query: board_name=行业名称  days=返回最近N日（默认300）
-    返回 {board_name, index_name, klines:[{date,ohlc,pct_chg}], total}
-    """
-    from module_mysql_connection import get_mysql_connection, close_connection
-
-    board_name = request.args.get('board_name', '').strip()
-    if not board_name:
-        return jsonify({'error': '缺少 board_name 参数'}), 400
-    try:
-        days = int(request.args.get('days', '300'))
-    except ValueError:
-        days = 300
-    days = max(1, min(days, 1000))
-
-    conn = get_mysql_connection()
-    if not conn:
-        return jsonify({'error': '数据库连接失败'}), 500
-    try:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT trade_date, `open`, high, low, `close`, stock_count
-                FROM (
-                    SELECT trade_date, `open`, high, low, `close`, stock_count
-                    FROM industry_index_daily_t
-                    WHERE board_name = %s
-                    ORDER BY trade_date DESC
-                    LIMIT %s
-                ) t ORDER BY trade_date
-            """, (board_name, days))
-            rows = cur.fetchall()
-            if not rows:
-                return jsonify({'error': f'未找到行业 {board_name} 的指数数据'}), 404
-            cur.execute("SELECT index_name FROM industry_index_daily_t WHERE board_name=%s LIMIT 1", (board_name,))
-            nm = cur.fetchone()
-            index_name = nm['index_name'] if nm else (board_name + '指数')
-
-        klines = []
-        for r in rows:
-            klines.append({
-                'date': _fmt_date(r['trade_date']),
-                'ohlc': [
-                    float(r['open']) if r['open'] is not None else None,
-                    float(r['close']) if r['close'] is not None else None,
-                    float(r['low']) if r['low'] is not None else None,
-                    float(r['high']) if r['high'] is not None else None,
-                ],
-                'close': float(r['close']) if r['close'] is not None else None,
-                'pct_chg': None,
-            })
-        # 基于前一日收盘计算 pct_chg
-        for i in range(1, len(klines)):
-            if klines[i]['close'] is not None and klines[i-1]['close']:
-                klines[i]['pct_chg'] = round(
-                    (klines[i]['close'] - klines[i-1]['close']) / klines[i-1]['close'] * 100, 3)
-        return jsonify({
-            'board_name': board_name,
-            'index_name': index_name,
-            'klines': [{'date': k['date'], 'ohlc': k['ohlc'], 'pct_chg': k['pct_chg']} for k in klines],
-            'total': len(klines),
-        })
-    finally:
-        close_connection(conn)
 
 
 def _load_industry_whitelist():

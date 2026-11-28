@@ -333,7 +333,7 @@ function loadKline(idx, code, start, end) {
 
 function renderKline(idx, code, d) {
   const dom = document.getElementById('chart_' + idx);
-  const chart = echarts.init(dom);
+  const chart = echarts.init(dom, 'dark');
   _charts[idx] = chart;
   const klines = d.klines || [];
   const dates = klines.map(k => k.date);
@@ -342,6 +342,7 @@ function renderKline(idx, code, d) {
   const upColor = '#ef232a', downColor = '#14b143';
 
   chart.setOption({
+    backgroundColor: '#000',
     title: { text: `${d.stock_name || ''} ${code}`, left: 10, top: 5,
              textStyle: { fontSize: 14 } },
     grid: [{ left: 60, right: 20, top: 40, height: '60%' },
@@ -353,7 +354,7 @@ function renderKline(idx, code, d) {
         boundaryGap: false, axisLabel: { show: true } },
     ],
     yAxis: [
-      { scale: true, splitArea: { show: true } },
+      { scale: true },
       { gridIndex: 1, splitNumber: 2 },
     ],
     dataZoom: [

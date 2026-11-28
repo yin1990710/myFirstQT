@@ -214,7 +214,6 @@
   /* 全屏态：卡片铺满视口 */
   .kline-modal-card.is-full { width: 100vw; height: 100vh; border-radius: 0; border: none; }
   .kline-modal-body { flex: 1; position: relative; min-height: 0; }
-  .bar button.add-pool { background: #0f9d58; }
 </style>
 </head>
 <body>
@@ -267,7 +266,6 @@
   <button id="fixFsBtn" class="fix fs-only" onclick="toggleFixFs()">固定查询条件和结果</button>
   <button class="download fs-hide" id="downloadBtn" onclick="downloadCsv()">下载CSV</button>
   <button class="download fs-only" id="fsDownloadBtn" onclick="downloadFsCsv()">下载CSV</button>
-  <button class="add-pool" id="addPoolBtn" onclick="addToMyStocks()">加入我的股票池</button>
   <span id="count"></span>
   <span id="msg"></span>
 </div>
@@ -1296,46 +1294,10 @@ function ensureAllSSS() {
   return _sssAllPromise;
 }
 
-// ---- 勾选框：全选/批量加入我的股票池 ----
+// ---- 勾选框：全选 ----
 function toggleAll(checked) {
   document.querySelectorAll('input.row-cb').forEach(cb => cb.checked = checked);
   autoFillFsFromSelection();   // 以股选股卡片下，全选后用第一只股票自动填充模板参数
-}
-
-function addToMyStocks() {
-  const checked = Array.from(document.querySelectorAll('input.row-cb:checked'));
-  if (!checked.length) {
-    document.getElementById('msg').textContent = '请先勾选要加入的股票';
-    return;
-  }
-  const stocks = checked.map(cb => ({
-    ts_code: cb.dataset.code,
-    stock_name: cb.dataset.name,
-    selected_date: cb.dataset.date,
-    strategy_name: cb.dataset.strategy,
-  }));
-  const btn = document.getElementById('addPoolBtn');
-  const msgEl = document.getElementById('msg');
-  btn.disabled = true; btn.textContent = '加入中…';
-  msgEl.textContent = '';
-  fetch('/api/my_stocks/add', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ stocks })
-  }).then(r => r.json()).then(d => {
-    if (d.error) {
-      msgEl.textContent = '加入失败: ' + d.error;
-    } else {
-      msgEl.textContent = `✅ 已加入 ${d.count} 只股票到我的股票池`;
-      document.querySelectorAll('input.row-cb:checked').forEach(cb => cb.checked = false);
-      const selAll = document.getElementById('selectAll');
-      if (selAll) selAll.checked = false;
-    }
-  }).catch(err => {
-    msgEl.textContent = '加入失败: ' + err;
-  }).finally(() => {
-    btn.disabled = false; btn.textContent = '加入我的股票池';
-  });
 }
 
 // ---- 行点击弹出近400日K线浮层 ----
@@ -1908,9 +1870,9 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
   const winMarks = startDate ? marks.filter(m => m.date >= startDate) : marks;
   const markMap = {};
   winMarks.forEach(m => { markMap[m.date] = m.strategy; });
-  const volumes = rows.map(k => {
+  const amountBars = rows.map(k => {
     const up = k.ohlc[1] >= k.ohlc[0];
-    return { value: k.vol, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
+    return { value: k.amount, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
   });
 
   // 400日最高/最低点标注：向左箭头 + 交易日与价格
@@ -1998,9 +1960,9 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
         axisLabel: { fontSize: 10 } }
     ],
     yAxis: [
-      { scale: true, gridIndex: 0, splitArea: { show: true } },
+      { scale: true, gridIndex: 0 },
       { scale: true, gridIndex: 1, splitNumber: 2,
-        axisLabel: { formatter: v => (v / 10000).toFixed(0) + '万' } }
+        axisLabel: { formatter: v => (v / 100000).toFixed(1) + '亿' } }
     ],
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },
@@ -2050,7 +2012,7 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
       { name: 'MA30', type: 'line', data: ma30, xAxisIndex: 0, yAxisIndex: 0,
         showSymbol: false, smooth: true, z: 3,
         lineStyle: { width: 1, color: '#f5c542' }, itemStyle: { color: '#f5c542' } },
-      { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1,
+      { name: '成交额', type: 'bar', data: amountBars, xAxisIndex: 1, yAxisIndex: 1,
         barWidth: '70%' }
     ]
   }, true);

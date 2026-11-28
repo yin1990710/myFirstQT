@@ -5,7 +5,7 @@
 个股数据详情 · 数据查询层（第 1 层）
 ====================================
 
-供 app.py 的 /api/stock_detail、/api/stock_search、/api/stock_latest_date 路由调用。
+供 app.py 的 /api/stock_list、/api/latest_trade_date 路由调用。
 仅负责 SQL 查询与类型清洗（Decimal→float），单位换算由 app 层完成。
 
 模块分层：

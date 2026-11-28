@@ -426,7 +426,10 @@ async function openKline(code, name) {
 // K线渲染：MA5/MA30 + 策略选中标记 + 已保存压力/支撑位（只读）
 function renderKline(container, d, code, stockName, srLevels) {
   const rows = (d.klines || []).map(function (k, i) {
-    return Object.assign({}, k, { vol: d.vols ? d.vols[i] : null });
+    return Object.assign({}, k, {
+      vol: d.vols ? d.vols[i] : null,
+      amount: d.amounts ? d.amounts[i] : null,   // 千元
+    });
   });
   if (!rows.length) return;
   const dates = rows.map(function (k) { return k.date; });
@@ -450,9 +453,9 @@ function renderKline(container, d, code, stockName, srLevels) {
   const markMap = {};
   winMarks.forEach(function (m) { markMap[m.date] = m.strategy; });
 
-  const volumes = rows.map(function (k) {
+  const amountBars = rows.map(function (k) {
     var up = k.ohlc[1] >= k.ohlc[0];
-    return { value: k.vol, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
+    return { value: k.amount, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
   });
 
   // 400日最高/最低点标注：向左箭头 + 交易日与价格
@@ -527,8 +530,11 @@ function renderKline(container, d, code, stockName, srLevels) {
         var pct = k.pct_chg;
         var pctColor = pct == null ? '#888' : (pct > 0 ? '#d93025' : (pct < 0 ? '#0f9d58' : '#888'));
         var pctTxt = pct == null ? '—' : (pct > 0 ? '+' : '') + pct.toFixed(2) + '%';
+        var amtYi = (k.amount == null) ? null : (k.amount / 100000);   // 千元 → 亿元
+        var amtTxt = (amtYi == null) ? '—' : amtYi.toFixed(2) + ' 亿';
         var html = '<b>' + date + '</b><br/>开 ' + o + '　收 ' + c + '<br/>低 ' + lo + '　高 ' + hi +
-                   '<br/>涨跌 <span style="color:' + pctColor + '">' + pctTxt + '</span>';
+                   '<br/>涨跌 <span style="color:' + pctColor + '">' + pctTxt + '</span>' +
+                   '<br/>成交额 ' + amtTxt;
         if (markMap[date]) html += '<br/><span style="color:#f5a623">★ 策略选中: ' + markMap[date] + '</span>';
         return html;
       }
@@ -539,9 +545,9 @@ function renderKline(container, d, code, stockName, srLevels) {
       { type: 'category', data: dates, gridIndex: 1, boundaryGap: true, axisLabel: { fontSize: 10 } }
     ],
     yAxis: [
-      { scale: true, gridIndex: 0, splitArea: { show: true } },
+      { scale: true, gridIndex: 0 },
       { scale: true, gridIndex: 1, splitNumber: 2,
-        axisLabel: { formatter: function (v) { return (v / 10000).toFixed(0) + '万'; } } }
+        axisLabel: { formatter: function (v) { return (v / 100000).toFixed(1) + '亿'; } } }
     ],
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },
@@ -585,7 +591,7 @@ function renderKline(container, d, code, stockName, srLevels) {
       { name: 'MA30', type: 'line', data: ma30, xAxisIndex: 0, yAxisIndex: 0,
         showSymbol: false, smooth: true, z: 3,
         lineStyle: { width: 1, color: '#f5c542' }, itemStyle: { color: '#f5c542' } },
-      { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1, barWidth: '70%' }
+      { name: '成交额', type: 'bar', data: amountBars, xAxisIndex: 1, yAxisIndex: 1, barWidth: '70%' }
     ]
   }, true);
 

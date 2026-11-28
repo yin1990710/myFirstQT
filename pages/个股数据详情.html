@@ -40,7 +40,6 @@
                 font-size: 13px; cursor: pointer; }
   .bar button.reset { background: #888; }
   .bar button.export { background: #0f9d58; }
-  .bar button.add-pool { background: #f57c00; }
   .bar button.fix { background: #0f9d58; }
   .bar button.fix.active { background: #1a73e8; }   /* 已固定时变蓝 */
   .bar button:disabled { background: #bbb; cursor: not-allowed; }
@@ -202,7 +201,6 @@
   <button class="reset" id="resetBtn">重置</button>
   <button id="fixBtn" class="fix">固定查询条件</button>
   <button class="export" id="exportBtn">导出CSV</button>
-  <button class="add-pool" id="addPoolBtn">加入我的股票池</button>
   <span id="msg"></span>
 </div>
 
@@ -274,7 +272,7 @@ const queryBtn = document.getElementById('queryBtn');
 const resetBtn = document.getElementById('resetBtn');
 const fixBtn = document.getElementById('fixBtn');
 const exportBtn = document.getElementById('exportBtn');
-const addPoolBtn = document.getElementById('addPoolBtn');
+exportBtn.addEventListener('click', exportCsv);
 const msgEl = document.getElementById('msg');
 const statEl = document.getElementById('stat');
 const progress = document.getElementById('progress');
@@ -862,9 +860,9 @@ function renderKlineChart(domId, d, code, srLevels){
   if(!recent.length) return;
   const dates = recent.map(k => k.date);
   const candle = recent.map(k => k.ohlc);
-  const volumes = recent.map(k => {
+  const amountBars = recent.map(k => {
     const up = k.ohlc[1] >= k.ohlc[0];
-    return { value: k.vol, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
+    return { value: k.amount, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
   });
   // 左上角基础指标：总市值 / TTM PE（stock_daily_basic_info_t）
   const basicTxt = (function () {
@@ -937,9 +935,9 @@ function renderKlineChart(domId, d, code, srLevels){
         axisLabel: { fontSize: 10 } }
     ],
     yAxis: [
-      { scale: true, gridIndex: 0, splitArea: { show: true } },
+      { scale: true, gridIndex: 0 },
       { scale: true, gridIndex: 1, splitNumber: 2,
-        axisLabel: { formatter: v => (v / 10000).toFixed(0) + '万' } }
+        axisLabel: { formatter: v => (v / 100000).toFixed(1) + '亿' } }
     ],
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },
@@ -973,7 +971,7 @@ function renderKlineChart(domId, d, code, srLevels){
           return data.length ? { symbol: ['none', 'none'], data } : undefined;
         })()
       },
-      { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1, barWidth: '70%' }
+      { name: '成交额', type: 'bar', data: amountBars, xAxisIndex: 1, yAxisIndex: 1, barWidth: '70%' }
     ]
   });
   setupDraggableMarkLines(chart, 0);
@@ -1072,37 +1070,6 @@ function exportCsv() {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
-
-// ---------- 加入我的股票池（参考策略选股结果页 addToMyStocks） ----------
-function addToMyStocks() {
-  const checked = Array.from(document.querySelectorAll('input.row-cb:checked'));
-  if (!checked.length) { msgEl.textContent = '请先勾选要加入的股票'; return; }
-  const stocks = checked.map(cb => ({
-    ts_code: cb.dataset.code,
-    stock_name: cb.dataset.name,
-    selected_date: cb.dataset.date,
-    strategy_name: '个股数据详情',
-  }));
-  const btn = addPoolBtn;
-  btn.disabled = true; btn.textContent = '加入中…';
-  msgEl.textContent = '';
-  fetch('/api/my_stocks/add', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ stocks })
-  }).then(r => r.json()).then(d => {
-    if (d.error) { msgEl.textContent = '加入失败: ' + d.error; }
-    else {
-      msgEl.textContent = `✅ 已加入 ${d.count} 只股票到我的股票池`;
-      checked.forEach(cb => cb.checked = false);
-      const selAll = document.getElementById('selectAll');
-      if (selAll) selAll.checked = false;
-    }
-  }).catch(err => { msgEl.textContent = '加入失败: ' + err; })
-    .finally(() => { btn.disabled = false; btn.textContent = '加入我的股票池'; });
-}
-addPoolBtn.addEventListener('click', addToMyStocks);
-exportBtn.addEventListener('click', exportCsv);
 
 // ---------- 初始化：渲染表头并自动查询 ----------
 // 优先级：URL 参数（来自行业热度等页面跳转）> 固定查询条件 > 默认最新交易日

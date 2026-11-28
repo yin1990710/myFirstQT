@@ -74,6 +74,8 @@
   .note { color: #5a6472; font-size: 12px; }
   /* 指标取值统一红色（A股红涨习惯） */
   tbody td b { color: #d93025; }
+  tbody td b.idx-up { color: #d93025; }
+  tbody td b.idx-down { color: #0f9d58; }
   .st-ok { color: #1a7f3c; font-weight: 600; }
   .st-missing { color: #c0392b; font-weight: 600; }
   .st-approx { color: #b07d2b; font-weight: 600; }
@@ -216,10 +218,10 @@ function render(data) {
   document.getElementById('sub').textContent =
     `3 大类 ${data.total_count} 指标 · 交易日 ${data.trade_date} · 生成于 ${data.generated_at} · 实测 ${data.ok_count}/${data.total_count}`;
 
-  // 头部核心指数概览（仅最新 JSON 提供；历史日快照无该数据则隐藏）
+  // 头部核心指数概览（最新 JSON 与历史日接口均提供；无数据则隐藏）
   renderIndices(data.indices);
 
-  // 4类核心宽基ETF成交额（仅最新 JSON 提供；历史日快照无该数据则隐藏）
+  // 4类核心宽基ETF成交额（最新 JSON 与历史日接口均提供；无数据则隐藏）
   renderEtfAmounts(data.etf_amounts);
 
   var metrics = data.metrics || [];
@@ -234,8 +236,8 @@ function render(data) {
     // 涨幅中位数（A3）按正负红涨绿跌，其余指标保持默认色
     el.classList.remove('idx-up', 'idx-down');
     if (k === 'A3' && m && m.value !== null && m.value !== undefined) {
-      if (m.value > 0) el.classList.add('idx-up');
-      else if (m.value < 0) el.classList.add('idx-down');
+      if (Number(m.value) >= 0) el.classList.add('idx-up');
+      else el.classList.add('idx-down');
     }
   });
 
@@ -253,8 +255,13 @@ function render(data) {
     html += '<h3>' + g + ' <span class="cnt">' + okn + '/' + ms.length + ' 实测</span></h3>';
     html += '<table><tr><th>编号</th><th>指标</th><th>取值</th><th>数据来源</th><th>备注</th><th>状态</th></tr>';
     ms.forEach(function(m) {
+      // A3 全市场涨幅中位数：>=0 红色，<0 绿色
+      var valCls = '';
+      if (m.key === 'A3' && m.value !== null && m.value !== undefined && isFinite(m.value)) {
+        valCls = (Number(m.value) >= 0) ? 'idx-up' : 'idx-down';
+      }
       html += '<tr class="metric-row" data-key="' + m.key + '" title="点击展开/收起近60个交易日走势"><td>' + m.key + '</td><td>' + m.name + '</td>'
-        + '<td style="text-align:right"><b>' + fmtVal(m) + '</b></td>'
+        + '<td style="text-align:right"><b class="' + valCls + '">' + fmtVal(m) + '</b></td>'
         + '<td class="note">' + (m.source || '') + '</td>'
         + '<td class="note">' + (m.note || '') + '</td>'
         + '<td class="' + STATUS_CLASS[m.status] + '">' + STATUS_LABEL[m.status] + '</td></tr>';

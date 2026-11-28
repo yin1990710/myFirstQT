@@ -105,6 +105,20 @@
   .kline-modal-fs { background: none; border: none; color: #9aa4b2; font-size: 17px;
                     line-height: 1; cursor: pointer; padding: 0 4px; }
   .kline-modal-fs:hover { color: #fff; }
+  /* 浮动卡片左右两侧（卡片外部）：上一只 / 下一只（白色三角） */
+  .kline-nav { position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
+               width: 30px; height: 46px; padding: 0; background: none; border: none;
+               cursor: pointer; display: flex; align-items: center; justify-content: center;
+               opacity: .92; }
+  .kline-nav::before { content: ''; display: block; width: 0; height: 0;
+                       border-top: 12px solid transparent; border-bottom: 12px solid transparent; }
+  .kline-nav-prev::before { border-right: 16px solid #fff; }
+  .kline-nav-next::before { border-left: 16px solid #fff; }
+  .kline-nav:hover:not(:disabled) { opacity: 1; }
+  .kline-nav:hover:not(:disabled)::before { transform: scale(1.15); }
+  .kline-nav:disabled { opacity: .25; cursor: not-allowed; }
+  .kline-nav-prev { left: max(6px, calc(50% - min(550px, 46vw) - 40px)); }
+  .kline-nav-next { right: max(6px, calc(50% - min(550px, 46vw) - 40px)); }
   /* 全屏态：卡片铺满视口 */
   .kline-modal-card.is-full { width: 100vw; height: 100vh; border-radius: 0; border: none; }
   .kline-modal-body { flex: 1; position: relative; min-height: 0; }
@@ -186,6 +200,8 @@
 <!-- K线浮层 -->
 <div class="kline-modal" id="klineModal">
   <div class="kline-modal-mask" data-close-kline></div>
+  <button class="kline-nav kline-nav-prev" type="button" id="klinePrevBtn" title="上一只" aria-label="上一只"></button>
+  <button class="kline-nav kline-nav-next" type="button" id="klineNextBtn" title="下一只" aria-label="下一只"></button>
   <div class="kline-modal-card">
     <div class="kline-modal-head">
       <span class="kline-modal-title" id="klineModalTitle">K线</span>
@@ -575,7 +591,7 @@ let _klineOpenDate = '';     // 当前浮层最新交易日（加入股票池用
 document.getElementById('tableArea').addEventListener('click', e => {
   if (e.target.closest('input[type="checkbox"]')) return;
   const tr = e.target.closest('tr.data-row');
-  if (tr) toggleInlineKline(tr);          // 单击：行内展开/收起
+  if (tr) openKlineModal(tr);          // 单击：直接打开浮动卡片
 });
 
 // 关闭浮层：把当前压力/支撑线保存到数据库（失败仅 console 警告）
@@ -615,6 +631,7 @@ function closeKlineModal() {
   if (__card) __card.classList.remove('is-full');
   var __fsb = document.querySelector('.kline-modal-fs');
   if (__fsb) { __fsb.textContent = '⛶'; __fsb.title = '全屏'; }
+  document.querySelectorAll('.kline-nav').forEach(function (b) { b.style.display = ''; });
   if (klineModalBody._echart) { klineModalBody._echart.dispose(); klineModalBody._echart = null; }
   if (klineModalBody._resizeHandler) {
     window.removeEventListener('resize', klineModalBody._resizeHandler);
@@ -637,8 +654,43 @@ function openKlineModal(tr) {
   _klineOpenCode = code;
   _klineOpenName = name;
   if (window.AddToPool) AddToPool.reset();
+  updateKlineNav();
   loadInlineKline(code, name);
 }
+
+// ---- 浮动卡片：上一只 / 下一只（按列表当前排序） ----
+function klineRowCode(tr) {
+  const cb = tr.querySelector('input.row-cb');
+  return (cb && cb.dataset.code) || '';
+}
+function klineRowIndex() {
+  return Array.from(document.querySelectorAll('#tableArea tr.data-row'))
+    .findIndex(tr => klineRowCode(tr) === _klineOpenCode);
+}
+function updateKlineNav() {
+  const rows = document.querySelectorAll('#tableArea tr.data-row');
+  const idx = klineRowIndex();
+  const prev = document.getElementById('klinePrevBtn');
+  const next = document.getElementById('klineNextBtn');
+  if (prev) prev.disabled = idx <= 0;
+  if (next) next.disabled = idx < 0 || idx >= rows.length - 1;
+}
+function stepKline(dir) {
+  const rows = Array.from(document.querySelectorAll('#tableArea tr.data-row'));
+  const idx = klineRowIndex();
+  if (idx < 0) return;
+  const target = rows[idx + dir];
+  if (!target) return;
+  openKlineModal(target);
+}
+document.getElementById('klinePrevBtn').addEventListener('click', function (e) {
+  e.stopPropagation();
+  stepKline(-1);
+});
+document.getElementById('klineNextBtn').addEventListener('click', function (e) {
+  e.stopPropagation();
+  stepKline(1);
+});
 
 // 【监控预警】按钮：对当前浮层股票配置预警规则
 document.getElementById('monitorAlertBtn').addEventListener('click', function () {
@@ -755,8 +807,8 @@ async function loadInlineInto(box, code, stockName) {
     const sr = await fetch('/api/stock_sr_levels?code=' + encodeURIComponent(code))
       .then(r => r.json()).catch(() => null);
     if (_inlineCode !== code || !box.isConnected) return;
-    const klines = d.klines.slice(-400), vols = d.vols.slice(-400);
-    renderInlineChart(box, klines, vols, d.marks, code, d.stock_name || stockName, sr, d.basic);
+    const klines = d.klines.slice(-400), vols = d.vols.slice(-400), amounts = (d.amounts || []).slice(-400);
+    renderInlineChart(box, klines, vols, amounts, d.marks, code, d.stock_name || stockName, sr, d.basic);
     setTimeout(() => { if (box._echart) box._echart.resize(); }, 30);
   } catch (e) {
     box.innerHTML = '<div class="kline-loading">K线数据加载失败: ' + e + '</div>';
@@ -774,8 +826,9 @@ async function loadInlineKline(code, stockName) {
     if (_klineOpenCode !== code) return;
     const klines = d.klines.slice(-400);
     const vols = d.vols.slice(-400);
+    const amounts = (d.amounts || []).slice(-400);
     _klineOpenDate = klines.length ? klines[klines.length - 1].date : '';
-    renderInlineChart(klineModalBody, klines, vols, d.marks, code, d.stock_name || stockName, sr, d.basic);
+    renderInlineChart(klineModalBody, klines, vols, amounts, d.marks, code, d.stock_name || stockName, sr, d.basic);
     // 浮层已可见，延迟校正图表尺寸
     setTimeout(() => { if (klineModalBody._echart) klineModalBody._echart.resize(); }, 30);
   } catch (e) {
@@ -1072,10 +1125,10 @@ function setupDraggableMarkLines(chart, seriesIdx) {
   window.addEventListener('resize', function () { setTimeout(build, 60); });
 }
 
-function renderInlineChart(container, klines, vols, marks, code, stockName, srLevels, basic) {
+function renderInlineChart(container, klines, vols, amounts, marks, code, stockName, srLevels, basic) {
   container.innerHTML = '';
   const chart = echarts.init(container, 'dark');
-  const rows = klines.map((k, i) => ({ ...k, vol: vols[i] }));
+  const rows = klines.map((k, i) => ({ ...k, vol: vols[i], amount: amounts ? amounts[i] : null }));
   const dates = rows.map(k => k.date);
   const candle = rows.map(k => k.ohlc);
   // MA5 / MA30：收盘价简单移动平均（不足周期前置 null）
@@ -1096,9 +1149,9 @@ function renderInlineChart(container, klines, vols, marks, code, stockName, srLe
   const winMarks = startDate ? marks.filter(m => m.date >= startDate) : marks;
   const markMap = {};
   winMarks.forEach(m => { markMap[m.date] = m.strategy; });
-  const volumes = rows.map(k => {
+  const amountBars = rows.map(k => {
     const up = k.ohlc[1] >= k.ohlc[0];
-    return { value: k.vol, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
+    return { value: k.amount, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
   });
 
   // 400日最高/最低点标注：向左箭头 + 交易日与价格
@@ -1170,10 +1223,11 @@ function renderInlineChart(container, klines, vols, marks, code, stockName, srLe
         const pct = k.pct_chg;
         const pctColor = pct == null ? '#888' : (pct > 0 ? '#d93025' : (pct < 0 ? '#0f9d58' : '#888'));
         const pctTxt = pct == null ? '—' : (pct > 0 ? '+' : '') + pct.toFixed(2) + '%';
-        const volTxt = k.vol == null ? '—' : (k.vol / 10000).toFixed(2) + ' 万手';
+        const amtYi = (k.amount == null) ? null : (k.amount / 100000);   // 千元 → 亿元
+        const amtTxt = (amtYi == null) ? '—' : amtYi.toFixed(2) + ' 亿';
         let html = '<b>' + date + '</b><br/>开 ' + o + '　收 ' + c + '<br/>低 ' + lo + '　高 ' + hi
                  + '<br/>涨跌 <span style="color:' + pctColor + '">' + pctTxt + '</span>'
-                 + '<br/>量 ' + volTxt;
+                 + '<br/>成交额 ' + amtTxt;
         if (markMap[date]) html += '<br/><span style="color:#f5a623">★ 策略选中: ' + markMap[date] + '</span>';
         return html;
       }
@@ -1185,9 +1239,9 @@ function renderInlineChart(container, klines, vols, marks, code, stockName, srLe
         axisLabel: { fontSize: 10 } }
     ],
     yAxis: [
-      { scale: true, gridIndex: 0, splitArea: { show: true } },
+      { scale: true, gridIndex: 0 },
       { scale: true, gridIndex: 1, splitNumber: 2,
-        axisLabel: { formatter: v => (v / 10000).toFixed(0) + '万' } }
+        axisLabel: { formatter: v => (v / 100000).toFixed(1) + '亿' } }
     ],
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },
@@ -1235,7 +1289,7 @@ function renderInlineChart(container, klines, vols, marks, code, stockName, srLe
       { name: 'MA30', type: 'line', data: ma30, xAxisIndex: 0, yAxisIndex: 0,
         showSymbol: false, smooth: true, z: 3,
         lineStyle: { width: 1, color: '#f5c542' }, itemStyle: { color: '#f5c542' } },
-      { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1, barWidth: '70%' }
+      { name: '成交额', type: 'bar', data: amountBars, xAxisIndex: 1, yAxisIndex: 1, barWidth: '70%' }
     ]
   }, true);
   // 十字光标移动时同步左上角均线数值
@@ -1315,6 +1369,8 @@ function renderInlineChart(container, klines, vols, marks, code, stockName, srLe
     var full = card.classList.toggle('is-full');
     btn.textContent = full ? '❐' : '⛶';
     btn.title = full ? '退出全屏' : '全屏';
+    // 全屏时卡片铺满视口，左右切换按钮隐藏
+    document.querySelectorAll('.kline-nav').forEach(function (b) { b.style.display = full ? 'none' : ''; });
     if (full) enterFull(); else exitFull();
     setTimeout(resizeCharts, 60);
     setTimeout(resizeCharts, 320);

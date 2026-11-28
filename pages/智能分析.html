@@ -39,13 +39,12 @@
                 color: #fff; font-size: 14px; cursor: pointer; }
   .bar button:hover { background: #1558b0; }
   .bar button:disabled { background: #bbb; cursor: not-allowed; }
-  .bar a.open-link { font-size: 13px; color: #1a73e8; text-decoration: none; display: none; }
-  .bar a.open-link:hover { text-decoration: underline; }
+  .upload-group { display: inline-flex; align-items: center; gap: 10px; }
   #msg { font-size: 13px; color: #d93025; }
   #msg.ok { color: #0f9d58; }
   #msg a.cand { color: #1a73e8; cursor: pointer; text-decoration: underline; margin: 0 2px; }
   .hint { font-size: 12px; color: #888; }
-  .bar input[type="file"] { max-width: 260px; padding: 5px 8px; border: 1px solid #ccc;
+  .bar input[type="file"] { max-width: 190px; padding: 5px 8px; border: 1px solid #ccc;
                             border-radius: 6px; font-size: 13px; background: #fff; }
   .img-item { display: inline-block; margin: 2px 12px 2px 0; cursor: pointer; white-space: nowrap; }
   .img-item input { margin-right: 4px; vertical-align: -1px; }
@@ -57,9 +56,17 @@
                     animation: slide 1.2s ease-in-out infinite; }
   @keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
 
+  .report-wrap { position: relative; }
   #reportFrame { width: 100%; height: calc(100vh - 200px); min-height: 500px; border: 1px solid #e3e5e9;
                  border-radius: 8px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08);
                  display: none; }
+  /* 报告右上角「保存为 PDF」 */
+  #btnPdf { position: absolute; top: 14px; right: 22px; z-index: 5;
+            padding: 6px 14px; border: 1px solid #1a73e8; border-radius: 6px;
+            background: #fff; color: #1a73e8; font-size: 13px; cursor: pointer;
+            box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  #btnPdf:hover { background: #1a73e8; color: #fff; }
+  #btnPdf:disabled { background: #f2f3f5; border-color: #ccc; color: #999; cursor: not-allowed; }
   .placeholder { text-align: center; padding: 80px 0; color: #999; font-size: 15px;
                  background: #fff; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
 </style>
@@ -91,18 +98,22 @@
   <label>股票代码 / 名称</label>
   <input type="text" id="code" placeholder="如 300750 / sz300750 / 宁德时代" autocomplete="off">
   <button id="btnAnalyze">智能分析</button>
-  <button id="btnPdf" style="display:none">保存为 PDF</button>
   <span id="msg"></span>
-  <a class="open-link" id="openLink" target="_blank" rel="noopener">↗ 新窗口打开报告</a>
-  <span class="hint">报告基于最新行情与本地日K生成，约需 10~30 秒，请勿重复点击</span>
+  <span class="upload-group">
+    <label>上传股票截图</label>
+    <input type="file" id="imgFile" accept="image/*,.png,.jpg,.jpeg,.webp,.bmp">
+    <button id="btnOcr">识别图片中的股票</button>
+    <button id="btnBatch" style="display:none">批量生成报告</button>
+  </span>
+  <button id="btnManage" type="button" style="margin-left:auto">管理报告</button>
 </div>
+<div class="hint" style="padding:0 4px 12px">报告基于最新行情与本地日K生成，约需 10~30 秒，请勿重复点击；截图支持 K 线 / 分时 / 列表（含股票名称或代码），识别后可勾选批量生成报告。</div>
 
 <div class="bar">
   <label>已保存报告</label>
   <select id="savedReports">
     <option value="">加载中…</option>
   </select>
-  <button id="btnManage" type="button">管理报告</button>
   <span class="hint">选择历史分析报告，直接在下方查看</span>
 </div>
 
@@ -119,20 +130,15 @@
   </div>
 </div>
 
-<div class="bar">
-  <label>上传股票截图</label>
-  <input type="file" id="imgFile" accept="image/*,.png,.jpg,.jpeg,.webp,.bmp">
-  <button id="btnOcr">识别图片中的股票</button>
-  <button id="btnBatch" style="display:none">批量生成报告</button>
-  <span class="hint">支持 K 线 / 分时 / 列表截图（含股票名称或代码），识别后可勾选批量生成分析报告</span>
-</div>
-
 <div class="bar" id="imgList" style="display:none"></div>
 
 <div class="progress" id="progress"><div class="pbar"></div></div>
 
 <div class="placeholder" id="placeholder">输入股票代码或名称后点击「智能分析」，报告将在此处展示</div>
-<iframe id="reportFrame" title="个股智能分析报告"></iframe>
+<div class="report-wrap">
+  <iframe id="reportFrame" title="个股智能分析报告"></iframe>
+  <button id="btnPdf" style="display:none">保存为 PDF</button>
+</div>
 
 <script>
 (function () {
@@ -142,7 +148,6 @@
   var progress = document.getElementById('progress');
   var frame = document.getElementById('reportFrame');
   var placeholder = document.getElementById('placeholder');
-  var openLink = document.getElementById('openLink');
   var btnPdf = document.getElementById('btnPdf');
   var savedSel = document.getElementById('savedReports');
   var _curReport = null;   // 当前展示报告的 {name, code, date}，用于 PDF 文件名
@@ -160,8 +165,6 @@
     frame.src = url;
     frame.style.display = 'block';
     placeholder.style.display = 'none';
-    openLink.href = url;
-    openLink.style.display = 'inline-block';
     btnPdf.style.display = 'inline-block';
     _curReport = meta || null;
   }
@@ -284,7 +287,7 @@
       // 若当前展示的报告刚被删，清空 iframe
       if (_curReport) {
         var curFname = savedSel.value;
-        if (!curFname) { frame.src = ''; placeholder.style.display = 'block'; frame.style.display = 'none'; openLink.style.display = 'none'; btnPdf.style.display = 'none'; _curReport = null; }
+        if (!curFname) { frame.src = ''; placeholder.style.display = 'block'; frame.style.display = 'none'; btnPdf.style.display = 'none'; _curReport = null; }
       }
     }).catch(function () {
       btnDeleteSel.disabled = false;
@@ -337,7 +340,6 @@
     var code = codeInput.value.trim();
     if (!code) { setMsg('请输入股票代码或名称'); codeInput.focus(); return; }
     setLoading(true); setMsg('正在提交分析任务…');
-    openLink.style.display = 'none';
     btnPdf.style.display = 'none';
     _curReport = null;
 

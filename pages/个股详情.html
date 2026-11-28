@@ -63,7 +63,7 @@ async function init() {
   const code = codeFromUrl();
   if (!code) { showMsg('URL 缺少 code 参数'); return; }
   if (typeof echarts === 'undefined') return;
-  chart = echarts.init(document.getElementById('chart'));
+  chart = echarts.init(document.getElementById('chart'), 'dark');
   window.addEventListener('resize', () => chart.resize());
 
   // 导航序列：优先用列表页当前排序结果；缺失时（直接打开详情页）用全部选中股票兜底
@@ -156,6 +156,7 @@ function renderChart(d) {
 
   const option = {
     animation: false,
+    backgroundColor: '#000',
     title: { text: `${d.stock_name || ''} ${d.ts_code || ''} 近${rows.length}日K线　　${basicTxt}`, left: 10, top: 4,
              textStyle: { fontSize: 12, color: '#9aa4b2' } },
     grid: [
@@ -190,7 +191,7 @@ function renderChart(d) {
         axisLabel: { fontSize: 10 } }
     ],
     yAxis: [
-      { scale: true, gridIndex: 0, splitArea: { show: true } },
+      { scale: true, gridIndex: 0 },
       { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: {
           formatter: v => (v / 10000).toFixed(0) + '万' } }
     ],
