@@ -613,9 +613,10 @@ function klineStockRows() {
 function klineNavState(code) {
   const rows = klineStockRows();
   const idx = rows.findIndex(tr => klineRowCode(tr) === code);
+  const single = rows.length <= 1;          // 只有一只时无需切换，按钮置灰
   return {
-    prevDisabled: idx <= 0,
-    nextDisabled: idx < 0 || idx >= rows.length - 1,
+    prevDisabled: idx < 0 || single,
+    nextDisabled: idx < 0 || single,
     onPrev: () => stepKline(-1),
     onNext: () => stepKline(1)
   };
@@ -624,8 +625,9 @@ function stepKline(dir) {
   const rows = klineStockRows();
   const cur = window.KlineModal ? KlineModal.currentCode() : '';
   const idx = rows.findIndex(tr => klineRowCode(tr) === cur);
-  if (idx < 0) return;
-  const target = rows[idx + dir];
+  if (idx < 0 || !rows.length) return;
+  // 首尾循环：最后一只的下一只回到第一只，第一只的上一只跳到最后一只
+  const target = rows[(idx + dir + rows.length) % rows.length];
   if (target) openKlineModal(target);
 }
 function openKlineModal(tr) {

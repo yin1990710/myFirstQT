@@ -1,12 +1,14 @@
 /* 统一 K 线渲染组件（与策略回测与分析-策略选股结果页保持一致）
    用法：KlineChart.render(container, klines, vols, amounts, marks, code, stockName, srLevels, basic) */
 (function () {
-function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx) {
+function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeCtx) {
   if (!chart) return;
   var RES = '#e11d48', SUP = '#2f81f7', TREND = '#a855f7';
   var BAND = 28;              // 抓取带高度（像素）
   var dom = chart.getDom();
   var layer = null, items = [], drag = null;
+  // 最高/最低点标签：独立覆盖层（BOLL 模式下仍保持可见），标签本身可拖拽
+  var extremeLayer = null, extremeEls = {}, extremeDrag = null;
   // 趋势线（斜线段）：[{s:[日期,价格], e:[日期,价格]}]
   var trends = (initTrends || []).filter(function (t) {
     return t && t.s && t.e && t.s.length === 2 && t.e.length === 2;
@@ -95,6 +97,7 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx) {
       addTrendHandle(ti, 's');
       addTrendHandle(ti, 'e');
     }
+    positionExtremes();   // 最高/最低点标签
     console.log('[sr-drag] 覆盖层=' + items.length);
   }
 
@@ -119,6 +122,64 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx) {
       trendDrag = { idx: info.idx, end: info.end, mode: 'end' };
     });
     layer.appendChild(h);
+  }
+
+  // ---- 最高/最低点标签：可拖到任意交易日的K线上，吸附该日最高/最低价 ----
+  function ensureExtremeLayer() {
+    if (extremeLayer) return extremeLayer;
+    extremeLayer = document.createElement('div');
+    extremeLayer.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;' +
+                                 'z-index:10;pointer-events:none;';
+    dom.appendChild(extremeLayer);
+    return extremeLayer;
+  }
+  function positionExtremes() {
+    if (!extremeCtx || typeof extremeCtx.anchor !== 'function') return;
+    var host = ensureExtremeLayer();
+    ['hi', 'lo'].forEach(function (key) {
+      var a = extremeCtx.anchor(key);
+      var el = extremeEls[key];
+      var p = a ? chart.convertToPixel({ xAxisIndex: 0, yAxisIndex: 0 }, [a.date, a.price]) : null;
+      if (!a || !p || p.length < 2 || !isFinite(p[0]) || !isFinite(p[1])) {
+        if (el) el.style.display = 'none';
+        return;
+      }
+      if (!el) {
+        el = document.createElement('div');
+        el._extreme = key;
+        el.title = '拖动到任意交易日的K线上';
+        el.style.cssText = 'position:absolute;pointer-events:auto;cursor:move;white-space:nowrap;' +
+          'font-size:10px;line-height:16px;padding:0 5px;border-radius:3px;color:#cfd8e3;' +
+          'background:rgba(20,26,34,.88);border:1px dashed #5b6675;user-select:none;' +
+          'box-shadow:0 1px 4px rgba(0,0,0,.5);';
+        el.addEventListener('pointerdown', function (ev) {
+          ev.preventDefault(); ev.stopPropagation();
+          extremeDrag = { key: this._extreme };
+          this.style.borderColor = '#1a73e8';
+        });
+        host.appendChild(el);
+        extremeEls[key] = el;
+      }
+      el.style.display = '';
+      el.textContent = (key === 'hi' ? '最高 ' : '最低 ') + a.date + '  ' + Number(a.price).toFixed(2);
+      el.style.left = p[0] + 'px';
+      el.style.top = p[1] + 'px';
+      // 最高点标签显示在K线上方，最低点标签显示在下方
+      el.style.transform = key === 'hi' ? 'translate(-50%, calc(-100% - 8px))' : 'translate(-50%, 8px)';
+    });
+  }
+  function onExtremeMove(ev) {
+    if (!extremeCtx || typeof extremeCtx.onMove !== 'function') { extremeDrag = null; return; }
+    var dates = (chart.getOption().xAxis && chart.getOption().xAxis[0] &&
+                 chart.getOption().xAxis[0].data) || [];
+    if (!dates.length) return;
+    var pos = canvasPx(ev);
+    var xi = _num(chart.convertFromPixel({ xAxisIndex: 0 }, pos[0]));
+    if (xi == null) return;
+    xi = Math.max(0, Math.min(dates.length - 1, Math.round(xi)));
+    extremeCtx.onMove(extremeDrag.key, xi);
+    positionExtremes();
+    ev.preventDefault();
   }
 
   // 找到离鼠标最近的那条线（用于窗口捕获兜底）
@@ -154,6 +215,7 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx) {
   }
 
   function onMove(ev) {
+    if (extremeDrag) { onExtremeMove(ev); return; }
     if (trendDrag) { onTrendMove(ev); return; }
     if (!drag) return;
     if (chart.isDisposed && chart.isDisposed()) { drag = null; return; }
@@ -167,6 +229,14 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx) {
     ev.preventDefault();
   }
   function onUp() {
+    if (extremeDrag) {
+      extremeDrag = null;
+      ['hi', 'lo'].forEach(function (k) {
+        if (extremeEls[k]) extremeEls[k].style.borderColor = '#5b6675';
+      });
+      positionExtremes();
+      return;
+    }
     if (trendDrag) { trendDrag = null; applyAll(); return; }
     if (!drag) return;
     var idx = drag.dataIdx;
@@ -578,7 +648,7 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx) {
   window.addEventListener('pointerdown', function (ev) {
     if (chart.isDisposed && chart.isDisposed()) return;   // 浮层关闭后图表已销毁
     if (!ev.target || !dom.contains(ev.target)) return;   // 只处理本图表内的事件
-    if (ev.target._trend) return;                          // 趋势线端点手柄优先
+    if (ev.target._trend || ev.target._extreme) return;    // 趋势线端点/极值标签优先
     var r = dom.getBoundingClientRect();
     var __k = r.width ? (r.width / (dom.clientWidth || r.width)) : 1;   // 全屏缩放补偿
     var py = (ev.clientY - r.top) / __k;
@@ -670,31 +740,16 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     return { value: k.amount, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
   });
 
-  // 400日最高/最低点标注：向左箭头 + 交易日与价格
-  const extremeMarks = (function () {
-    let hi = -1, lo = -1;
+  // 400日最高/最低点标签：记录当前所在交易日下标，标签可拖拽到任意交易日K线上
+  // （拖动后吸附到该日最高价/最低价，并联动左上角区间涨跌幅）
+  const extreme = { hi: -1, lo: -1 };
+  (function locateExtremes() {
     rows.forEach(function (k, i) {
       const h = k.ohlc && k.ohlc[3], l = k.ohlc && k.ohlc[2];
       if (h == null || l == null) return;
-      if (hi < 0 || h > rows[hi].ohlc[3]) hi = i;
-      if (lo < 0 || l < rows[lo].ohlc[2]) lo = i;
+      if (extreme.hi < 0 || h > rows[extreme.hi].ohlc[3]) extreme.hi = i;
+      if (extreme.lo < 0 || l < rows[extreme.lo].ohlc[2]) extreme.lo = i;
     });
-    const mk = function (idx, price, dy) {
-      const nearRight = idx >= dates.length - 8;   // 靠近右边界时标注放左侧，避免超出画布
-      return {
-        coord: [dates[idx], price],
-        symbol: 'arrow', symbolSize: 8,
-        symbolRotate: nearRight ? 90 : 270,
-        symbolOffset: [nearRight ? -10 : 10, dy],
-        itemStyle: { color: '#cfd8e3' },
-        label: { show: true, position: nearRight ? 'left' : 'right', color: '#cfd8e3',
-                 fontSize: 10, formatter: dates[idx] + '  ' + price.toFixed(2) }
-      };
-    };
-    const out = [];
-    if (hi >= 0) out.push(mk(hi, rows[hi].ohlc[3], -4));
-    if (lo >= 0) out.push(mk(lo, rows[lo].ohlc[2], 4));
-    return out;
   })();
 
   // 左上角基础指标：总市值 / TTM PE（stock_daily_basic_info_t）
@@ -705,21 +760,16 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     return '总市值 ' + mv + '　TTM PE ' + pe;
   })();
 
-  // 区间高低点之间的涨跌幅（按先出现的极值 → 后出现的极值计算方向）
-  const rangeStat = (function () {
-    let hi = -1, lo = -1;
-    rows.forEach(function (k, i) {
-      const h = k.ohlc && k.ohlc[3], l = k.ohlc && k.ohlc[2];
-      if (h == null || l == null) return;
-      if (hi < 0 || h > rows[hi].ohlc[3]) hi = i;
-      if (lo < 0 || l < rows[lo].ohlc[2]) lo = i;
-    });
-    if (hi < 0 || lo < 0) return null;
+  // 区间高低点之间的涨跌幅（按两个标签当前所在交易日的先后顺序计算方向）
+  function calcRangeStat() {
+    const hi = extreme.hi, lo = extreme.lo;
+    if (hi < 0 || lo < 0 || !rows[hi] || !rows[lo]) return null;
     const high = rows[hi].ohlc[3], low = rows[lo].ohlc[2];
     if (!(low > 0) || !(high > 0)) return null;
-    if (hi >= lo) return { up: true, pct: (high - low) / low * 100 };
-    return { up: false, pct: (high - low) / high * 100 };
-  })();
+    const diff = Math.abs(high - low);   // 标签被拖到异常位置时仍保证幅度为正
+    if (hi >= lo) return { up: true, pct: diff / low * 100 };
+    return { up: false, pct: diff / high * 100 };
+  }
 
   // 左上角标题行：总市值 + TTM PE + MA5 + MA30 + 区间涨跌幅（股票名称/代码已在浮层标题展示，不重复）
   let maIdx = ma5.length - 1;
@@ -742,11 +792,14 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
            '　　{bmid|BOLL中轨: ' + f(bollLast(boll.mid)) + '}' +
            '　　{blow|BOLL下轨: ' + f(bollLast(boll.lower)) + '}';
   };
-  const titleText = () => basicTxt +
-                          '　　{ma5|MA5: ' + maValText(ma5) + '}　　{ma30|MA30: ' + maValText(ma30) + '}' +
-                          bollTitleText() +
-                          (rangeStat ? '　　{' + (rangeStat.up ? 'up' : 'down') + '|区间' +
-                            (rangeStat.up ? '涨幅 ' : '跌幅 ') + rangeStat.pct.toFixed(2) + '%}' : '');
+  const titleText = () => {
+    const rangeStat = calcRangeStat();
+    return basicTxt +
+           '　　{ma5|MA5: ' + maValText(ma5) + '}　　{ma30|MA30: ' + maValText(ma30) + '}' +
+           bollTitleText() +
+           (rangeStat ? '　　{' + (rangeStat.up ? 'up' : 'down') + '|区间' +
+             (rangeStat.up ? '涨幅 ' : '跌幅 ') + rangeStat.pct.toFixed(2) + '%}' : '');
+  };
 
   // 压力/支撑线初始数据（BOLL 模式切换时用于恢复）
   const markLineData = (function () {
@@ -835,7 +888,7 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
           data: winMarks.map(function (m) {
             var i = rows.findIndex(function (r) { return r.date === m.date; });
             return (i >= 0 && candle[i]) ? { coord: [m.date, candle[i][3]], name: m.strategy } : null;
-          }).filter(Boolean).concat(extremeMarks)
+          }).filter(Boolean)
         },
         markLine: { symbol: ['none', 'none'], data: markLineData }
       },
@@ -863,13 +916,28 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     maIdx = ma5.length - 1;
     chart.setOption({ title: { text: titleText() } });
   });
+  // 最高/最低点标签上下文：提供当前锚点，拖动落点后更新区间涨跌幅
+  const extremeCtx = {
+    anchor: function (key) {
+      const idx = extreme[key];
+      if (idx < 0 || !rows[idx]) return null;
+      const price = key === 'hi' ? rows[idx].ohlc[3] : rows[idx].ohlc[2];
+      if (price == null) return null;
+      return { date: rows[idx].date, price: +price };
+    },
+    onMove: function (key, idx) {
+      if (!rows[idx] || extreme[key] === idx) return;
+      extreme[key] = idx;
+      chart.setOption({ title: { text: titleText() } });
+    }
+  };
   setupDraggableMarkLines(chart, 0, initTrends, {
     ma5: ma5, ma30: ma30, markLineData: markLineData, boll: boll,
     onToggle: function (on) {
       bollOn = on;
       chart.setOption({ title: { text: titleText() } });
     }
-  });
+  }, extremeCtx);
   // 窗口缩放时重绘，并重建压力/支撑抓取带与趋势线手柄
   const resizeHandler = () => {
     chart.resize();

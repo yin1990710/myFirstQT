@@ -5,7 +5,7 @@
                        dataUrl, lineApi });
      KlineModal.close();
      KlineModal.currentCode();
-   nav 由页面按自身列表顺序计算；点上一只/下一只时回调页面重新 open。
+   nav 由页面按自身列表顺序计算（首尾循环）；点上一只/下一只时回调页面重新 open。
    dataUrl：K 线数据接口（默认 /api/kline?code=xxx），ETF 场景传 /api/etf_kline?code=xxx；
    lineApi：压力/支撑/趋势线存取接口（默认 /api/stock_sr_levels），ETF 场景传 /api/etf_line_levels。 */
 (function () {

@@ -566,9 +566,10 @@ document.getElementById('tableArea').addEventListener('click', e => {
 function klineNavState(code) {
   const rows = Array.from(document.querySelectorAll('#tableArea tr.data-row'));
   const idx = rows.findIndex(tr => klineRowCode(tr) === code);
+  const single = rows.length <= 1;          // 只有一只时无需切换，按钮置灰
   return {
-    prevDisabled: idx <= 0,
-    nextDisabled: idx < 0 || idx >= rows.length - 1,
+    prevDisabled: idx < 0 || single,
+    nextDisabled: idx < 0 || single,
     onPrev: function () { stepKline(-1); },
     onNext: function () { stepKline(1); }
   };
@@ -577,8 +578,9 @@ function stepKline(dir) {
   const rows = Array.from(document.querySelectorAll('#tableArea tr.data-row'));
   const cur = window.KlineModal ? KlineModal.currentCode() : '';
   const idx = rows.findIndex(tr => klineRowCode(tr) === cur);
-  if (idx < 0) return;
-  const target = rows[idx + dir];
+  if (idx < 0 || !rows.length) return;
+  // 首尾循环：最后一只的下一只回到第一只，第一只的上一只跳到最后一只
+  const target = rows[(idx + dir + rows.length) % rows.length];
   if (target) openKlineModal(target);
 }
 function openKlineModal(tr) {
@@ -711,15 +713,21 @@ document.getElementById('tradeArea').addEventListener('click', e => {
 function openTradeKline(code, name) {
   const rows = Array.from(document.querySelectorAll('#tradeArea tr.trade-row'));
   const idx = rows.findIndex(tr => tr.dataset.code === code);
+  const n = rows.length;
+  function go(step) {
+    if (!n) return;
+    const t = rows[(idx + step + n) % n];   // 首尾循环
+    if (t) openTradeKline(t.dataset.code, t.dataset.name);
+  }
   KlineModal.open({
     code: code,
     name: name,
     onTradeSaved: onTradeSaved,
     nav: {
-      prevDisabled: idx <= 0,
-      nextDisabled: idx < 0 || idx >= rows.length - 1,
-      onPrev: function () { const t = rows[idx - 1]; if (t) openTradeKline(t.dataset.code, t.dataset.name); },
-      onNext: function () { const t = rows[idx + 1]; if (t) openTradeKline(t.dataset.code, t.dataset.name); }
+      prevDisabled: idx < 0 || n <= 1,
+      nextDisabled: idx < 0 || n <= 1,
+      onPrev: function () { go(-1); },
+      onNext: function () { go(1); }
     }
   });
 }

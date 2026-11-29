@@ -235,16 +235,18 @@ document.getElementById('logBody').addEventListener('click', function (e) {
   var rows = Array.prototype.slice.call(document.querySelectorAll('#logBody tr.data-row'));
   var idx = rows.indexOf(tr);
   function go(i) {
-    if (i < 0 || i >= rows.length) return;
+    var n = rows.length;
+    if (!n) return;
+    i = ((i % n) + n) % n;                   // 首尾循环：末只的下一只回到第一只
     var r = rows[i];
     KlineModal.open({
       code: r.dataset.code,
       name: r.dataset.name,
       nav: {
-        prev: function () { go(i - 1); },
-        next: function () { go(i + 1); },
-        prevDisabled: i <= 0,
-        nextDisabled: i >= rows.length - 1
+        onPrev: function () { go(i - 1); },
+        onNext: function () { go(i + 1); },
+        prevDisabled: n <= 1,
+        nextDisabled: n <= 1
       }
     });
   }

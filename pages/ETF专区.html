@@ -395,6 +395,8 @@ function resetFilter() {
 
 // 点击列表行：打开该 ETF 的 K 线浮层（支持上一只/下一只切换当前筛选结果）
 function openEtfKline(idx) {
+  const n = _allEtfs.length;
+  if (n) idx = ((idx % n) + n) % n;          // 首尾循环：末只的下一只回到第一只
   const e = _allEtfs[idx];
   if (!e || !window.KlineModal) return;
   KlineModal.open({
@@ -403,8 +405,8 @@ function openEtfKline(idx) {
     dataUrl: '/api/etf_kline?code=' + encodeURIComponent(e.ts_code),
     lineApi: '/api/etf_line_levels',   // ETF 压力/支撑/趋势线独立存 etf_line_t
     nav: {
-      prevDisabled: idx <= 0,
-      nextDisabled: idx >= _allEtfs.length - 1,
+      prevDisabled: n <= 1,
+      nextDisabled: n <= 1,
       onPrev: function () { openEtfKline(idx - 1); },
       onNext: function () { openEtfKline(idx + 1); }
     }

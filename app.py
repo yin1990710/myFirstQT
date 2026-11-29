@@ -82,7 +82,7 @@ KLINE_DAYS = 200   # 个股详情页展示的最近交易日数量
 
 app = Flask(__name__)
 app.secret_key = 'ljjh_quant_secret_2026'
-app.permanent_session_lifetime = timedelta(hours=3)   # session 有效时长 3 小时
+app.permanent_session_lifetime = timedelta(hours=12)   # session 有效时长 12 小时
 
 
 @app.after_request
@@ -131,7 +131,7 @@ PUBLIC_PATHS = {'/', '/index.html', '/login', '/logout',
 
 @app.before_request
 def require_login():
-    """全局登录拦截：除公开路径外，所有请求都需要登录，session 超时（3小时）需重新登录。"""
+    """全局登录拦截：除公开路径外，所有请求都需要登录，session 超时（12小时）需重新登录。"""
     path = request.path
     if path in PUBLIC_PATHS or path.startswith('/static/'):
         return None
@@ -140,7 +140,7 @@ def require_login():
     if account and login_time:
         try:
             elapsed = datetime.now() - datetime.fromisoformat(login_time)
-            if elapsed > timedelta(hours=3):
+            if elapsed > timedelta(hours=12):
                 session.clear()
                 if path.startswith('/api/'):
                     return jsonify({'error': '登录已超时，请重新登录', 'need_login': True}), 401

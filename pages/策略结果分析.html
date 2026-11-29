@@ -333,14 +333,16 @@ function closeSampleModal() {
 
 // 打开样本中第 i 只股票的 K 线图（支持上一只/下一只切换）
 function openSampleRow(i) {
+  const n = _sampleRows.length;
+  if (n) i = ((i % n) + n) % n;              // 首尾循环：末只的下一只回到第一只
   const x = _sampleRows[i];
   if (!x || !window.KlineModal) return;
   KlineModal.open({
     code: x.ts_code,
     name: x.stock_name || '',
     nav: {
-      prevDisabled: i <= 0,
-      nextDisabled: i >= _sampleRows.length - 1,
+      prevDisabled: n <= 1,
+      nextDisabled: n <= 1,
       onPrev: function () { openSampleRow(i - 1); },
       onNext: function () { openSampleRow(i + 1); }
     }
