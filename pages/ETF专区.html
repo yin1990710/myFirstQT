@@ -176,6 +176,8 @@
 
 <script src="/static/echarts.min.js"></script>
 <script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
+<script src="/static/monitor_alert.js"></script>
+<script src="/static/add_to_pool.js"></script>
 <script src="/static/kline_chart.js"></script>
 <script src="/static/kline_modal.js"></script>
 <script>
@@ -398,8 +400,8 @@ function openEtfKline(idx) {
   KlineModal.open({
     code: e.ts_code,
     name: e.csname || e.cname || '',
-    stockActions: false,   // ETF 不展示股票专属操作
     dataUrl: '/api/etf_kline?code=' + encodeURIComponent(e.ts_code),
+    lineApi: '/api/etf_line_levels',   // ETF 压力/支撑/趋势线独立存 etf_line_t
     nav: {
       prevDisabled: idx <= 0,
       nextDisabled: idx >= _allEtfs.length - 1,

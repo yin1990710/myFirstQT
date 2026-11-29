@@ -35,6 +35,16 @@
                  border-bottom: 3px solid transparent; margin-bottom: -2px; transition: all .2s; }
   .page-tabs a:hover { color: #1a1a1a; }
   .page-tabs a.active { color: #1a73e8; border-bottom-color: #1a73e8; font-weight: 600; }
+  .page-tabs a { cursor: pointer; }
+  .tab-panel { padding-top: 14px; }
+  .trade-note { font-size: 12px; color: #888; }
+  .profit-up { color: #d93025; font-weight: 600; }
+  .profit-down { color: #0f9d58; font-weight: 600; }
+  .bal-chip { background: #fdecec; border: 1px solid #f5c2c2; color: #d93025; border-radius: 6px;
+              padding: 4px 10px; font-size: 13px; font-weight: 600; }
+  .bal-chip.bal-float { background: #fdecec; border-color: #f5c2c2; color: #d93025; }
+  #tradeArea tr.trade-row { cursor: pointer; }
+  #tradeArea tr.trade-row:hover { background: #eef4ff; }
   .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; background: #fff;
          padding: 12px 16px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.08); margin-bottom: 14px; }
   .bar label { font-size: 13px; color: #555; }
@@ -122,31 +132,64 @@
 
 <h1>💼 我的股票池</h1>
 
-<div class="bar">
-  <span id="count"></span>
-  <label>入选日期
-    <select id="filterDate" onchange="onFilterChange()">
-      <option value="">全部日期</option>
-    </select>
-  </label>
-  <label>入选策略
-    <select id="filterStrategy" onchange="onFilterChange()">
-      <option value="">全部策略</option>
-    </select>
-  </label>
-  <button class="reset" onclick="resetFilters()">重置筛选</button>
-  <button onclick="loadMyStocks()">刷新</button>
-  <button class="remove-btn" onclick="removeStocks()">移除</button>
-  <button class="download" onclick="downloadCsv(this)">下载CSV</button>
+<div class="page-tabs">
+  <a href="javascript:void(0)" class="active" data-tab="pool">我的股票池</a>
+  <a href="javascript:void(0)" data-tab="trade">我的交易</a>
+  <a href="javascript:void(0)" data-tab="profit">收益分析</a>
 </div>
 
-<div id="tableArea">
-  <div class="empty">
-    <div class="icon">💼</div>
-    <p>点击「查询」加载股票池</p>
+<div class="tab-panel" id="panelPool">
+  <div class="bar">
+    <span id="count"></span>
+    <label>入选日期
+      <select id="filterDate" onchange="onFilterChange()">
+        <option value="">全部日期</option>
+      </select>
+    </label>
+    <label>入选策略
+      <select id="filterStrategy" onchange="onFilterChange()">
+        <option value="">全部策略</option>
+      </select>
+    </label>
+    <button class="reset" onclick="resetFilters()">重置筛选</button>
+    <button onclick="loadMyStocks()">刷新</button>
+    <button class="remove-btn" onclick="removeStocks()">移除</button>
+    <button class="download" onclick="downloadCsv(this)">下载CSV</button>
+  </div>
+
+  <div id="tableArea">
+    <div class="empty">
+      <div class="icon">💼</div>
+      <p>点击「查询」加载股票池</p>
+    </div>
+  </div>
+  <div class="pager" id="pager"></div>
+</div>
+
+<div class="tab-panel" id="panelTrade" style="display:none;">
+  <div class="bar">
+    <span id="balAvailable" class="bal-chip">可用余额 —</span>
+    <span id="balFloat" class="bal-chip bal-float">浮动余额 —</span>
+    <span id="tradeCount"></span>
+    <button onclick="refreshTradeTab()">刷新</button>
+    <span class="trade-note">收益 =（卖出总金额 − 买入总金额）/ 买入总金额；浮动余额 = 可用余额 + 持仓市值（剩余股数 × 最新收盘价）</span>
+  </div>
+  <div id="tradeArea">
+    <div class="empty"><div class="icon">⏳</div><p>加载模拟交易…</p></div>
   </div>
 </div>
-<div class="pager" id="pager"></div>
+
+<div class="tab-panel" id="panelProfit" style="display:none;">
+  <div class="bar">
+    <span id="profitCount"></span>
+    <button onclick="loadProfit()">刷新</button>
+    <span class="trade-note">收益 =（卖出总金额 + 未卖出股数 × 最新收盘价 − 买入总金额）/ 买入总金额；每页 10 只</span>
+  </div>
+  <div id="profitArea">
+    <div class="empty"><div class="icon">⏳</div><p>加载收益分析…</p></div>
+  </div>
+  <div class="pager" id="profitPager"></div>
+</div>
 
 <script>
 // 当前登录账号（用于CSV文件命名等）
@@ -544,8 +587,221 @@ function openKlineModal(tr) {
   KlineModal.open({
     code: cb.dataset.code,
     name: cb.dataset.name || '',
-    nav: klineNavState(cb.dataset.code)
+    nav: klineNavState(cb.dataset.code),
+    onTradeSaved: onTradeSaved
   });
+}
+
+// ---- 二级卡片页切换：我的股票池 / 模拟交易 ----
+let _tradeRows = [], _tradeLoaded = false;
+let _tradeSortKey = 'profit_pct', _tradeSortDir = 'desc';
+
+document.querySelectorAll('.page-tabs a').forEach(a => {
+  a.addEventListener('click', () => switchTab(a.dataset.tab));
+});
+function switchTab(name) {
+  document.querySelectorAll('.page-tabs a').forEach(a =>
+    a.classList.toggle('active', a.dataset.tab === name));
+  document.getElementById('panelPool').style.display = name === 'pool' ? '' : 'none';
+  document.getElementById('panelTrade').style.display = name === 'trade' ? '' : 'none';
+  document.getElementById('panelProfit').style.display = name === 'profit' ? '' : 'none';
+  if (name === 'trade') { loadBalance(); if (!_tradeLoaded) loadTrades(); }
+  if (name === 'profit' && !_profitLoaded) loadProfit();
+}
+
+// ---- 账户余额（可用余额 / 浮动余额） ----
+function loadBalance() {
+  fetch('/api/account_balance')
+    .then(r => r.json())
+    .then(d => {
+      if (!d || d.error) return;
+      const a = document.getElementById('balAvailable');
+      const f = document.getElementById('balFloat');
+      if (a) a.textContent = '可用余额 ' + fmtMoney(d.available_yu_e);
+      if (f) f.textContent = '浮动余额 ' + fmtMoney(d.float_yu_e);
+    })
+    .catch(() => {});
+}
+
+function refreshTradeTab() {
+  loadBalance();
+  loadTrades();
+}
+
+// 买卖保存成功后：刷新余额，并使交易/收益列表在下次展示时重新加载
+function onTradeSaved() {
+  loadBalance();
+  _tradeLoaded = false;
+  _profitLoaded = false;
+  if (document.getElementById('panelTrade').style.display !== 'none') loadTrades();
+  if (document.getElementById('panelProfit').style.display !== 'none') loadProfit();
+}
+
+function fmtMoney(v) {
+  if (v == null) return '—';
+  return Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function loadTrades() {
+  const area = document.getElementById('tradeArea');
+  area.innerHTML = '<div class="empty"><div class="icon">⏳</div><p>加载中…</p></div>';
+  fetch('/api/simulated_trades')
+    .then(r => r.json())
+    .then(d => {
+      if (d.error) { area.innerHTML = '<div class="empty">❌ ' + d.error + '</div>'; return; }
+      _tradeRows = d.rows || [];
+      _tradeLoaded = true;
+      document.getElementById('tradeCount').textContent = '共 ' + (d.total || 0) + ' 只';
+      renderTrades();
+    })
+    .catch(() => { area.innerHTML = '<div class="empty">❌ 加载失败，请重试</div>'; });
+}
+
+function sortTrades(key) {
+  if (_tradeSortKey === key) _tradeSortDir = _tradeSortDir === 'desc' ? 'asc' : 'desc';
+  else { _tradeSortKey = key; _tradeSortDir = 'desc'; }
+  renderTrades();
+}
+
+function renderTrades() {
+  const area = document.getElementById('tradeArea');
+  if (!_tradeRows.length) {
+    area.innerHTML = '<div class="empty"><div class="icon">📭</div><p>暂无模拟交易记录（在K线图点击K线即可录入买入/卖出）</p></div>';
+    return;
+  }
+  const sorted = _tradeRows.slice().sort((a, b) => {
+    const va = a[_tradeSortKey], vb = b[_tradeSortKey];
+    if (va == null) return 1;
+    if (vb == null) return -1;
+    return _tradeSortDir === 'desc' ? vb - va : va - vb;
+  });
+  const arrow = k => '<span class="arrow' + (k === _tradeSortKey ? ' active' : '') + '">' +
+    (k === _tradeSortKey && _tradeSortDir === 'asc' ? '▲' : '▼') + '</span>';
+  let html = '<table><thead><tr>' +
+    '<th>代码</th><th class="left">名称</th><th>买入数量</th><th>买入金额</th>' +
+    '<th>卖出数量</th><th>卖出金额</th><th>最新收盘</th>' +
+    '<th class="sortable" onclick="sortTrades(\'profit_amount\')">收益额' + arrow('profit_amount') + '</th>' +
+    '<th class="sortable" onclick="sortTrades(\'profit_pct\')">收益率' + arrow('profit_pct') + '</th>' +
+    '</tr></thead><tbody>';
+  sorted.forEach(t => {
+    const cls = t.profit_pct == null ? '' : (t.profit_pct >= 0 ? 'profit-up' : 'profit-down');
+    html += '<tr class="trade-row" data-code="' + t.ts_code + '" data-name="' + (t.stock_name || '') + '">' +
+      '<td>' + t.ts_code + '</td>' +
+      '<td class="left">' + (t.stock_name || '—') + '</td>' +
+      '<td>' + (t.buy_volume || 0) + '</td>' +
+      '<td>' + fmtMoney(t.buy_amount) + '</td>' +
+      '<td>' + (t.sell_volume || 0) + '</td>' +
+      '<td>' + (t.sell_volume ? fmtMoney(t.sell_amount) : '—') + '</td>' +
+      '<td>' + (t.latest_close == null ? '—' : t.latest_close.toFixed(2)) + '</td>' +
+      '<td class="' + cls + '">' + (t.profit_amount == null ? '—' :
+        (t.profit_amount >= 0 ? '+' : '') + fmtMoney(t.profit_amount)) + '</td>' +
+      '<td class="' + cls + '">' + (t.profit_pct == null ? '—' :
+        (t.profit_pct >= 0 ? '+' : '') + t.profit_pct.toFixed(2) + '%') + '</td>' +
+      '</tr>';
+  });
+  area.innerHTML = html + '</tbody></table>';
+}
+
+// 点击模拟交易行：展示该股票K线（可在当前排序列表内切换上一只/下一只）
+document.getElementById('tradeArea').addEventListener('click', e => {
+  const tr = e.target.closest('tr.trade-row');
+  if (!tr) return;
+  openTradeKline(tr.dataset.code, tr.dataset.name);
+});
+function openTradeKline(code, name) {
+  const rows = Array.from(document.querySelectorAll('#tradeArea tr.trade-row'));
+  const idx = rows.findIndex(tr => tr.dataset.code === code);
+  KlineModal.open({
+    code: code,
+    name: name,
+    onTradeSaved: onTradeSaved,
+    nav: {
+      prevDisabled: idx <= 0,
+      nextDisabled: idx < 0 || idx >= rows.length - 1,
+      onPrev: function () { const t = rows[idx - 1]; if (t) openTradeKline(t.dataset.code, t.dataset.name); },
+      onNext: function () { const t = rows[idx + 1]; if (t) openTradeKline(t.dataset.code, t.dataset.name); }
+    }
+  });
+}
+
+// ---- 收益分析卡片页：按收益率排序，每页 10 只 ----
+let _profitRows = [], _profitLoaded = false, _profitPage = 1;
+let _profitSortKey = 'profit_pct', _profitSortDir = 'desc';
+const PROFIT_PAGE_SIZE = 10;
+
+function loadProfit() {
+  const area = document.getElementById('profitArea');
+  area.innerHTML = '<div class="empty"><div class="icon">⏳</div><p>加载中…</p></div>';
+  document.getElementById('profitPager').innerHTML = '';
+  fetch('/api/simulated_trades')
+    .then(r => r.json())
+    .then(d => {
+      if (d.error) { area.innerHTML = '<div class="empty">❌ ' + d.error + '</div>'; return; }
+      _profitRows = d.rows || [];
+      _profitLoaded = true;
+      _profitPage = 1;
+      document.getElementById('profitCount').textContent = '共 ' + (d.total || 0) + ' 只';
+      renderProfit();
+    })
+    .catch(() => { area.innerHTML = '<div class="empty">❌ 加载失败，请重试</div>'; });
+}
+
+function sortProfit(key) {
+  if (_profitSortKey === key) _profitSortDir = _profitSortDir === 'desc' ? 'asc' : 'desc';
+  else { _profitSortKey = key; _profitSortDir = 'desc'; }
+  _profitPage = 1;
+  renderProfit();
+}
+
+function gotoProfitPage(p) { _profitPage = p; renderProfit(); }
+
+function renderProfit() {
+  const area = document.getElementById('profitArea');
+  const pager = document.getElementById('profitPager');
+  if (!_profitRows.length) {
+    area.innerHTML = '<div class="empty"><div class="icon">📭</div><p>暂无买入记录</p></div>';
+    pager.innerHTML = '';
+    return;
+  }
+  const sorted = _profitRows.slice().sort((a, b) => {
+    const va = a[_profitSortKey], vb = b[_profitSortKey];
+    if (va == null) return 1;
+    if (vb == null) return -1;
+    return _profitSortDir === 'desc' ? vb - va : va - vb;
+  });
+  const totalPages = Math.max(1, Math.ceil(sorted.length / PROFIT_PAGE_SIZE));
+  if (_profitPage > totalPages) _profitPage = totalPages;
+  if (_profitPage < 1) _profitPage = 1;
+  const pageRows = sorted.slice((_profitPage - 1) * PROFIT_PAGE_SIZE, _profitPage * PROFIT_PAGE_SIZE);
+  const arrow = k => '<span class="arrow' + (k === _profitSortKey ? ' active' : '') + '">' +
+    (k === _profitSortKey && _profitSortDir === 'asc' ? '▲' : '▼') + '</span>';
+  let html = '<table><thead><tr>' +
+    '<th>代码</th><th class="left">名称</th>' +
+    '<th class="sortable" onclick="sortProfit(\'profit_amount\')">收益额' + arrow('profit_amount') + '</th>' +
+    '<th class="sortable" onclick="sortProfit(\'profit_pct\')">收益率' + arrow('profit_pct') + '</th>' +
+    '</tr></thead><tbody>';
+  pageRows.forEach(t => {
+    const cls = t.profit_pct == null ? '' : (t.profit_pct >= 0 ? 'profit-up' : 'profit-down');
+    html += '<tr>' +
+      '<td>' + t.ts_code + '</td>' +
+      '<td class="left">' + (t.stock_name || '—') + '</td>' +
+      '<td class="' + cls + '">' + (t.profit_amount == null ? '—' :
+        (t.profit_amount >= 0 ? '+' : '') + fmtMoney(t.profit_amount)) + '</td>' +
+      '<td class="' + cls + '">' + (t.profit_pct == null ? '—' :
+        (t.profit_pct >= 0 ? '+' : '') + t.profit_pct.toFixed(2) + '%') + '</td>' +
+      '</tr>';
+  });
+  area.innerHTML = html + '</tbody></table>';
+
+  let ph = '<span class="info">第 ' + _profitPage + '/' + totalPages + ' 页，共 ' + sorted.length + ' 只</span>';
+  ph += '<button onclick="gotoProfitPage(1)"' + (_profitPage === 1 ? ' disabled' : '') + '>首页</button>';
+  ph += '<button onclick="gotoProfitPage(' + (_profitPage - 1) + ')"' + (_profitPage === 1 ? ' disabled' : '') + '>上一页</button>';
+  for (let n = 1; n <= totalPages; n++) {
+    ph += '<button class="' + (n === _profitPage ? 'active' : '') + '" onclick="gotoProfitPage(' + n + ')">' + n + '</button>';
+  }
+  ph += '<button onclick="gotoProfitPage(' + (_profitPage + 1) + ')"' + (_profitPage === totalPages ? ' disabled' : '') + '>下一页</button>';
+  ph += '<button onclick="gotoProfitPage(' + totalPages + ')"' + (_profitPage === totalPages ? ' disabled' : '') + '>末页</button>';
+  pager.innerHTML = ph;
 }
 
 </script>

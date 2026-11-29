@@ -5,6 +5,7 @@
 <link rel="icon" type="image/png" href="/static/favicon.png">
 <link rel="alternate icon" type="image/x-icon" href="/favicon.ico">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/kline_modal.css">
 <title>策略结果分析</title>
 <script src="/static/echarts.min.js"></script>
 <script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
@@ -48,6 +49,29 @@
   .summary .item { background: #f0f4ff; border: 1px solid #d0e0ff; border-radius: 6px; padding: 8px 14px; }
   .summary .item .label { color: #888; margin-right: 6px; }
   .summary .item .val { font-weight: 600; color: #1a73e8; }
+
+  /* 策略选股样本浮层 */
+  .sample-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none;
+                 align-items: center; justify-content: center; z-index: 999; }
+  .sample-panel { width: min(1080px, 94vw); max-height: 80vh; background: #fff; border-radius: 10px;
+                  box-shadow: 0 12px 40px rgba(0,0,0,.28); display: flex; flex-direction: column;
+                  overflow: hidden; }
+  .sample-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px;
+                 border-bottom: 1px solid #eee; font-size: 15px; font-weight: 600; }
+  .sample-close { border: none; background: transparent; font-size: 24px; line-height: 1;
+                  color: #888; cursor: pointer; }
+  .sample-close:hover { color: #222; }
+  .sample-body { overflow: auto; }
+  .sample-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .sample-table th { position: sticky; top: 0; background: #f5f7fa; color: #555; font-weight: 600;
+                     text-align: left; padding: 10px 12px; border-bottom: 1px solid #e6e8eb;
+                     white-space: nowrap; }
+  .sample-table td { padding: 9px 12px; border-bottom: 1px solid #f0f1f3; white-space: nowrap; }
+  .sample-table tbody tr { cursor: pointer; }
+  .sample-table tbody tr:hover { background: #eef4ff; }
+  .sample-table .num { text-align: right; }
+  .gain-up { color: #d93025; }
+  .gain-down { color: #0f9d58; }
 </style>
 </head>
 <body>
@@ -92,15 +116,33 @@
 </div>
 
 <div class="chart-card">
-  <div class="chart-title">各策略选股结果 · 窗口内10日平均最大涨幅 / 平均最大跌幅</div>
-  <div class="chart-hint">横轴：策略名称　|　纵轴：统计窗口内被该策略选中的股票，在选入后 T+1～T+10 个交易日内最高/最低收盘相对 T 日收盘的最大涨幅（红）、最大跌幅（绿）的算术平均值（%）　|　价格实时取自 stock_daily_t 动态计算；窗口内近期选入、T+10 尚未走完的股票按实际已有未来日计算（tooltip 中区分已满10日/未满10日样本数）</div>
+  <div class="chart-title" id="chartTitle">各策略选股结果 · 窗口内10日平均最大涨幅 / 平均最大跌幅</div>
+  <div class="chart-hint" id="chartHint">横轴：策略名称　|　纵轴：统计窗口内被该策略选中的股票，在选入后 T+1～T+10 个交易日内最高/最低收盘相对 T 日收盘的最大涨幅（红）、最大跌幅（绿）的算术平均值（%）　|　价格实时取自 stock_daily_t 动态计算；窗口内近期选入、T+10 尚未走完的股票按实际已有未来日计算（tooltip 中区分已满10日/未满10日样本数）　|　点击柱形可查看该策略的选股样本列表，点击样本行展示K线图</div>
   <div id="futureTip" style="display:none;color:#b07d2b;font-size:13px;background:#fdf6e3;border:1px solid #f0e0a8;border-radius:6px;padding:8px 12px;margin-bottom:10px;">窗口内选股尚无 T+1 之后的行情数据（最新交易日选入的股票需下一交易日起才可计算），涨跌幅暂显示 N/A。</div>
   <div id="strategyChart"><div class="empty">加载中…</div></div>
   <div class="summary" id="summary"></div>
 </div>
 
+<!-- 策略选股样本浮层：点击柱形图打开，点击样本行展示K线 -->
+<div id="sampleMask" class="sample-mask">
+  <div class="sample-panel">
+    <div class="sample-head">
+      <span id="sampleTitle">策略样本</span>
+      <button class="sample-close" id="sampleClose" title="关闭">×</button>
+    </div>
+    <div class="sample-body" id="sampleBody"></div>
+  </div>
+</div>
+
+<script src="/static/add_to_pool.js"></script>
+<script src="/static/kline_chart.js"></script>
+<script src="/static/kline_modal.js"></script>
 <script>
 let _chart = null;
+let _list = [];          // 当前图上各策略统计
+let _windowDates = [];   // 统计窗口交易日（升序）
+let _sampleRows = [];    // 当前浮层内策略样本列表
+let _days = 10;          // 当前统计窗口天数（同时作为涨跌幅计算周期）
 
 function fmtDate(d) { return d ? d.slice(0,4) + '-' + d.slice(4,6) + '-' + d.slice(6,8) : d; }
 
@@ -111,6 +153,7 @@ function renderChart(d) {
     return;
   }
   const list = d.strategies || [];
+  _list = list;
   if (!list.length) {
     dom.innerHTML = '<div class="empty">窗口内暂无选股数据。</div>';
     document.getElementById('summary').innerHTML = '';
@@ -130,7 +173,7 @@ function renderChart(d) {
         return `<b>${x.strategy}</b>` +
                `<br/><span style="color:#d93025">平均最大涨幅：<b>${pct(x.avg_gain)}</b></span>` +
                `<br/><span style="color:#0f9d58">平均最大跌幅：<b>${pct(x.avg_down)}</b></span>` +
-               `<br/>选股数：${x.pick_count}（可计算 ${x.sample_count}：已满10日 ${x.full_count} / 未满10日 ${x.partial_count}）`;
+               `<br/>选股数：${x.pick_count}（可计算 ${x.sample_count}：已满${_days}日 ${x.full_count} / 未满${_days}日 ${x.partial_count}）`;
       }
     },
     legend: { top: 0, data: ['平均最大涨幅', '平均最大跌幅'] },
@@ -172,6 +215,11 @@ function renderChart(d) {
     ]
   });
 
+  // 点击柱形：打开该策略在窗口内的选股样本列表
+  _chart.on('click', function (p) {
+    if (p && p.dataIndex !== undefined && p.dataIndex !== null) openSampleModal(p.dataIndex);
+  });
+
   // 全部策略均无可计算样本（窗口只含最新交易日、尚无未来行情）时提示
   document.getElementById('futureTip').style.display =
     list.length && list.every(x => x.sample_count === 0) ? 'block' : 'none';
@@ -197,6 +245,16 @@ function renderChart(d) {
 
 async function loadAnalysis() {
   const days = document.getElementById('winDays').value;
+  _days = Number(days) || 10;
+  // 标题/说明中的统计周期随「统计窗口」联动
+  document.getElementById('chartTitle').textContent =
+    '各策略选股结果 · 窗口内' + _days + '日平均最大涨幅 / 平均最大跌幅';
+  document.getElementById('chartHint').textContent =
+    '横轴：策略名称　|　纵轴：统计窗口内被该策略选中的股票，在选入后 T+1～T+' + _days +
+    ' 个交易日内最高/最低收盘相对 T 日收盘的最大涨幅（红）、最大跌幅（绿）的算术平均值（%）' +
+    '　|　价格实时取自 stock_daily_t 动态计算；窗口内近期选入、T+' + _days +
+    ' 尚未走完的股票按实际已有未来日计算（tooltip 中区分已满' + _days + '日/未满' + _days + '日样本数）' +
+    '　|　点击柱形可查看该策略的选股样本列表，点击样本行展示K线图';
   document.getElementById('strategyChart').innerHTML = '<div class="empty">计算中…</div>';
   document.getElementById('winInfo').textContent = '';
   document.getElementById('futureTip').style.display = 'none';
@@ -208,6 +266,7 @@ async function loadAnalysis() {
       return;
     }
     const ws = d.window_dates || [];
+    _windowDates = ws;
     if (ws.length) {
       document.getElementById('winInfo').textContent =
         `窗口：${fmtDate(ws[0])} ~ ${fmtDate(ws[ws.length - 1])}（${ws.length} 个交易日）`;
@@ -217,6 +276,89 @@ async function loadAnalysis() {
     document.getElementById('strategyChart').innerHTML = `<div class="empty">加载失败：${e}</div>`;
   }
 }
+
+// ---- 策略选股样本浮层 ----
+async function openSampleModal(idx) {
+  const s = _list[idx];
+  if (!s) return;
+  document.getElementById('sampleTitle').textContent =
+    s.strategy + ' · 窗口内选股样本（' + _days + '日涨跌幅）';
+  const body = document.getElementById('sampleBody');
+  body.innerHTML = '<div class="empty">加载中…</div>';
+  document.getElementById('sampleMask').style.display = 'flex';
+  _sampleRows = [];
+  const start = _windowDates[0] || '';
+  const end = _windowDates.length ? _windowDates[_windowDates.length - 1] : '';
+  try {
+    const r = await fetch('/api/strategy_analysis_samples?strategy=' + encodeURIComponent(s.strategy) +
+                          '&start=' + encodeURIComponent(start) + '&end=' + encodeURIComponent(end) +
+                          '&days=' + encodeURIComponent(_days));
+    const d = await r.json();
+    if (d.error) { body.innerHTML = '<div class="empty">' + d.error + '</div>'; return; }
+    _sampleRows = d.rows || [];
+  } catch (e) {
+    body.innerHTML = '<div class="empty">加载失败：' + e + '</div>';
+    return;
+  }
+  if (!_sampleRows.length) {
+    body.innerHTML = '<div class="empty">该策略在统计窗口内暂无选股样本。</div>';
+    return;
+  }
+  // 最大涨幅<0 时展示 --（只展示最大跌幅）；最大跌幅>0 时展示 --（只展示最大涨幅）
+  const fpGain = v => (v === null || v === undefined) ? '—'
+                      : (Number(v) < 0 ? '--'
+                                       : (Number(v) > 0 ? '+' + Number(v).toFixed(2) + '%' : '0.00%'));
+  const fpDown = v => (v === null || v === undefined) ? '—'
+                      : (Number(v) > 0 ? '--' : Number(v).toFixed(2) + '%');
+  body.innerHTML =
+    '<table class="sample-table"><thead><tr>' +
+      '<th>代码</th><th>名称</th><th>入选日期</th>' +
+      '<th class="num">' + _days + '日最大涨幅</th><th class="num">' + _days + '日最大跌幅</th><th>入选状态</th>' +
+    '</tr></thead><tbody>' +
+    _sampleRows.map((x, i) =>
+      '<tr data-idx="' + i + '">' +
+        '<td>' + (x.ts_code || '') + '</td>' +
+        '<td>' + (x.stock_name || '') + '</td>' +
+        '<td>' + fmtDate(x.selected_date) + '</td>' +
+        '<td class="num gain-up">' + fpGain(x.max_gain_10d) + '</td>' +
+        '<td class="num gain-down">' + fpDown(x.max_down_10d) + '</td>' +
+        '<td>' + (x.selected || '') + '</td>' +
+      '</tr>').join('') +
+    '</tbody></table>';
+}
+
+function closeSampleModal() {
+  document.getElementById('sampleMask').style.display = 'none';
+}
+
+// 打开样本中第 i 只股票的 K 线图（支持上一只/下一只切换）
+function openSampleRow(i) {
+  const x = _sampleRows[i];
+  if (!x || !window.KlineModal) return;
+  KlineModal.open({
+    code: x.ts_code,
+    name: x.stock_name || '',
+    nav: {
+      prevDisabled: i <= 0,
+      nextDisabled: i >= _sampleRows.length - 1,
+      onPrev: function () { openSampleRow(i - 1); },
+      onNext: function () { openSampleRow(i + 1); }
+    }
+  });
+}
+
+document.getElementById('sampleClose').onclick = closeSampleModal;
+document.getElementById('sampleMask').addEventListener('click', function (e) {
+  if (e.target.id === 'sampleMask') closeSampleModal();
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape') closeSampleModal();
+});
+document.getElementById('sampleBody').addEventListener('click', function (e) {
+  const tr = e.target.closest('tr[data-idx]');
+  if (!tr) return;
+  openSampleRow(Number(tr.dataset.idx));
+});
 
 document.getElementById('refreshBtn').onclick = loadAnalysis;
 document.getElementById('winDays').onchange = loadAnalysis;

@@ -44,3 +44,43 @@
 /* 全屏态：卡片铺满视口 */
 .kline-modal-card.is-full { width: 100vw; height: 100vh; border-radius: 0; border: none; }
 .kline-modal-body { flex: 1; position: relative; min-height: 0; }
+
+/* ---- 点击K线：买卖记录浮层 ---- */
+.kt-card { position: fixed; z-index: 10060; display: none; width: 272px;
+  background: #1b2029; color: #e6e8eb; border: 1px solid #2f3742; border-radius: 8px;
+  box-shadow: 0 8px 28px rgba(0,0,0,.55); font-size: 12px; padding: 10px 12px; }
+.kt-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.kt-title { font-size: 13px; font-weight: 600; color: #fff; }
+.kt-close { border: none; background: transparent; color: #9aa4b2; font-size: 18px;
+  line-height: 1; cursor: pointer; padding: 0 2px; }
+.kt-close:hover { color: #fff; }
+.kt-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.kt-row > label { width: 34px; color: #9aa4b2; flex: none; }
+.kt-row > label.kt-label-wide { width: 48px; }
+.kt-date { width: 76px; text-align: center; color: #e6e8eb; font-variant-numeric: tabular-nums; }
+.kt-row select, .kt-row input { background: #12161c; border: 1px solid #333d4a; color: #e6e8eb;
+  border-radius: 4px; padding: 4px 6px; font-size: 12px; outline: none; }
+.kt-row select { width: 82px; }
+.kt-step { display: flex; align-items: center; gap: 4px; }
+.kt-step input { width: 68px; text-align: center; }
+.kt-step button { width: 22px; height: 25px; background: #2a3340; border: 1px solid #3b4655;
+  color: #e6e8eb; border-radius: 4px; cursor: pointer; line-height: 1; }
+.kt-step button:hover { background: #354252; }
+.kt-step button:disabled { opacity: .35; cursor: default; }
+.kt-step button:disabled:hover { background: #2a3340; }
+.kt-unit { color: #9aa4b2; }
+#ktPrice { width: 88px; }
+.kt-range { color: #7f8896; font-size: 11px; }
+.kt-actions { margin-top: 8px; }
+.kt-confirm { width: 100%; padding: 6px 0; background: #1a73e8; border: none; color: #fff;
+  border-radius: 5px; cursor: pointer; font-size: 13px; }
+.kt-confirm:hover { background: #1558b0; }
+.kt-confirm:disabled { opacity: .6; cursor: default; }
+.kt-msg { color: #ff6b6b; min-height: 14px; margin-top: 4px; font-size: 11px; }
+.kt-list { border-top: 1px solid #2a3340; margin-top: 4px; padding-top: 6px;
+  max-height: 110px; overflow: auto; }
+.kt-list-title { color: #9aa4b2; margin-bottom: 4px; }
+.kt-item { display: flex; gap: 10px; padding: 2px 0; color: #c9d1d9; }
+.kt-buy { color: #ff5252; }
+.kt-sell { color: #00c853; }
+.kt-empty { color: #7f8896; }

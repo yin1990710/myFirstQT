@@ -8,6 +8,11 @@
 <title>大盘指标概览</title>
 <script src="/static/echarts.min.js"></script>
 <script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
+<script src="/static/monitor_alert.js"></script>
+<script src="/static/add_to_pool.js"></script>
+<script src="/static/kline_chart.js"></script>
+<script src="/static/kline_modal.js"></script>
+<link rel="stylesheet" href="/static/kline_modal.css">
 <style>
   * { box-sizing: border-box; }
   body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; background: #eef1f5; color: #1f2430; line-height: 1.7; }
@@ -124,15 +129,8 @@
     <span id="status"></span>
   </div>
 
-  <!-- 头部核心指数概览：上证指数/科创50/创业板指/中证全指，点击卡片展开近400日K线 -->
+  <!-- 头部核心指数概览：上证指数/科创50/创业板指/中证全指，点击卡片用统一K线浮层查看 -->
   <div class="kpi" id="idxKpi" style="display:none;"></div>
-  <div class="kpi-chart-wrap" id="idxChartWrap">
-    <div class="kc-head">
-      <span class="kc-title" id="idxChartTitle">指数K线</span>
-      <button class="kc-close" onclick="closeIndexChart()">收起 ✕</button>
-    </div>
-    <div id="idxChart" class="chart-inline"></div>
-  </div>
 
   <div class="kpi" id="kpi">
     <div class="kpi-card" data-key="A1" onclick="toggleKpiChart('A1')"><span class="fold">点击看走势</span><span>MA5 上方占比</span><b id="kpi-a1">—</b></div>
@@ -363,9 +361,7 @@ function toggleKpiChart(key) {
   });
 }
 
-// ---- 头部核心指数概览：卡片渲染 + 点击展开近400日K线 ----
-var _idxChart = null;       // 指数K线 echarts 实例
-var _idxOpenCode = '';      // 当前展开K线的指数代码
+// ---- 头部核心指数概览：卡片渲染 + 点击用统一K线浮层查看近400日K线 ----
 var _idxNameMap = {};       // ts_code -> 指数名称（renderIndices 时填充）
 
 function renderIndices(indices) {
@@ -655,309 +651,18 @@ function toggleCffexChart(product) {
 }
 
 function closeIndexChart() {
-  if (_idxChart) { _idxChart.dispose(); _idxChart = null; }
-  _idxOpenCode = '';
-  document.getElementById('idxChartWrap').style.display = 'none';
   var opens = document.querySelectorAll('#idxKpi .kpi-card.open');
   for (var i = 0; i < opens.length; i++) opens[i].classList.remove('open');
 }
 
+// 点击指数卡片：复用统一 K 线浮层组件（数据来自 market_overview_index_kline）
 function toggleIndexChart(code) {
-  if (_idxOpenCode === code) { closeIndexChart(); return; }
-  closeIndexChart();
-  closeKpiChart();   // 与15指标KPI展开区互斥
-  closeEtfChart();   // 与ETF类别走势图互斥
-  closeCffexChart(); // 与股指期货多空走势图互斥
-  _idxOpenCode = code;
-  var card = document.querySelector('#idxKpi .kpi-card[data-code="' + code + '"]');
-  if (card) card.classList.add('open');
-  var name = _idxNameMap[code] || code;
-  document.getElementById('idxChartWrap').style.display = 'block';
-  document.getElementById('idxChartTitle').textContent = name + '（' + code + '）近400个交易日K线加载中…';
-  if (_idxChart) { _idxChart.dispose(); _idxChart = null; }
-  _idxChart = echarts.init(document.getElementById('idxChart'), 'dark');
-  _idxChart.showLoading();
-  fetch('/api/market_overview_index_kline?code=' + encodeURIComponent(code) + '&days=400')
-    .then(function(r) { return r.json(); })
-    .then(function(d) {
-      if (d.error) throw new Error(d.error);
-      if (_idxOpenCode !== code) return;   // 加载期间已切换
-      _idxChart.hideLoading();
-      document.getElementById('idxChartTitle').textContent =
-        name + '（' + code + '）近' + d.klines.length + '个交易日K线';
-      _idxChart.setOption(indexKlineOption(d.klines, name));
-      setupDraggableMarkLines(_idxChart, 0);
-    })
-    .catch(function(e) {
-      if (_idxChart) _idxChart.hideLoading();
-      document.getElementById('idxChartTitle').textContent = name + ' K线加载失败：' + e.message;
-    });
-}
-
-// 指数日K线 ECharts 配置：蜡烛图（红涨绿跌）+ MA5/MA10
-function computeSupportResistance(kdata, lookback) {
-  /** 简单的局部极值法找压力/支撑位。
-   *  kdata: [[o,c,l,h], ...] 升序
-   *  返回 { resistance: [yAxis值], support: [yAxis值] } 各最多 3 条
-   */
-  if (!kdata || kdata.length < 15) return { resistance: [], support: [] };
-  const n = kdata.length;
-  // 最新价用最后一根收盘
-  const lastClose = kdata[n - 1][1];
-  const win = 3;  // 局部极值窗口（前后各 3 根）
-  const highs = [], lows = [];
-  for (let i = win; i < n - win; i++) {
-    const h = kdata[i][3], l = kdata[i][2];
-    let isMax = true, isMin = true;
-    for (let j = 1; j <= win; j++) {
-      if (kdata[i - j][3] >= h || kdata[i + j][3] >= h) isMax = false;
-      if (kdata[i - j][2] <= l || kdata[i + j][2] <= l) isMin = false;
-    }
-    if (isMax) highs.push(h);
-    if (isMin) lows.push(l);
-  }
-  // 只保留距当前价 ±35% 范围内的
-  const upper = lastClose * 1.35, lower = lastClose * 0.65;
-  const resRaw = highs.filter(h => h > lastClose && h <= upper).sort((a, b) => a - b).slice(0, 3);
-  const supRaw = lows.filter(l => l < lastClose && l >= lower).sort((a, b) => b - a).slice(0, 3);
-  // 太近的合并
-  function merge(arr) {
-    const out = [];
-    for (const v of arr) {
-      if (out.length && Math.abs(out[out.length - 1] - v) / v < 0.025) {
-        out[out.length - 1] = (out[out.length - 1] + v) / 2;
-      } else out.push(v);
-    }
-    return out.slice(0, 3);
-  }
-  return { resistance: merge(resRaw), support: merge(supRaw) };
-}
-
-/** 压力/支撑线鼠标拖拽（基于 zrender 层 + yAxis scale，避免 ECharts mousedown 事件被吞）。
- *  只识别 markLine 中 yAxis 线 + color 为红/绿两种。
- */
-function setupDraggableMarkLines(chart, seriesIdx) {
-  if (!chart) return;
-  var RES = '#e11d48', SUP = '#2f81f7';
-  var BAND = 28;              // 抓取带高度（像素）
-  var dom = chart.getDom();
-  var layer = null, items = [], drag = null;
-
-  function axis() { return chart.getModel().getComponent('yAxis', 0).axis; }
-  function gridRect() {
-    var g = chart.getModel().getComponent('grid', 0);
-    return (g && g.coordinateSystem && g.coordinateSystem.getRect) ? g.coordinateSystem.getRect() : null;
-  }
-  function markData() {
-    var s = chart.getOption().series[seriesIdx || 0];
-    return (s && s.markLine && s.markLine.data) ? s.markLine.data : null;
-  }
-  function kindOf(d) {
-    var c = (d.lineStyle && d.lineStyle.color) || '';
-    return c === RES ? 'res' : (c === SUP ? 'sup' : null);
-  }
-  function _num(x) {
-    if (Object.prototype.toString.call(x) === '[object Array]') x = x[1];
-    return (typeof x === 'number' && isFinite(x)) ? x : null;
-  }
-  // 值 → 屏幕像素（与 markLine 实际渲染位置一致）
-  function yOfValue(v) { return _num(chart.convertToPixel({ yAxisIndex: 0 }, v)); }
-  // 屏幕像素 → 值
-  function pxToVal(py) { return _num(chart.convertFromPixel({ yAxisIndex: 0 }, py)); }
-  function applyValue(dataIdx, kind, v) {
-    var data = markData();
-    if (!data || !data[dataIdx]) return;
-    var d = data[dataIdx];
-    d.yAxis = +Number(v).toFixed(2);
-    d.label = {
-      formatter: (kind === 'res' ? '压力 ' : '支撑 ') + d.yAxis.toFixed(2),
-      color: kind === 'res' ? RES : SUP, fontSize: 9,
-      position: kind === 'res' ? 'insideEndTop' : 'insideEndBottom'
-    };
-    chart.setOption({ series: [{ markLine: { symbol: ['none', 'none'], data: data } }] });
-  }
-  function setWidth(dataIdx, w) {
-    var data = markData();
-    if (!data || !data[dataIdx]) return;
-    data[dataIdx].lineStyle = data[dataIdx].lineStyle || {};
-    data[dataIdx].lineStyle.width = w;
-    chart.setOption({ series: [{ markLine: { symbol: ['none', 'none'], data: data } }] });
-  }
-
-  function build() {
-    dom.style.position = 'relative';
-    if (!layer) {
-      layer = document.createElement('div');
-      layer.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:9;pointer-events:none;';
-      dom.appendChild(layer);
-    }
-    layer.innerHTML = '';
-    items = [];
-    var g = gridRect(), a = axis(), data = markData();
-    if (!g || !a || !data) return;
-    for (var i = 0; i < data.length; i++) {
-      var d = data[i], kind = kindOf(d);
-      if (d.yAxis == null || !kind) continue;
-      var py = yOfValue(d.yAxis);
-      if (typeof py !== 'number' || !isFinite(py)) continue;
-      var el = document.createElement('div');
-      el.style.cssText = 'position:absolute;left:' + g.x + 'px;top:' + (py - BAND / 2) + 'px;width:' + g.width +
-                         'px;height:' + BAND + 'px;cursor:ns-resize;pointer-events:auto;';
-      el._sr = { dataIdx: i, kind: kind };
-      el.addEventListener('pointerdown', onDown);
-      el.addEventListener('pointerenter', function () { setWidth(this._sr.dataIdx, 3); });
-      el.addEventListener('pointerleave', function () { if (!drag) setWidth(this._sr.dataIdx, 1.6); });
-      layer.appendChild(el);
-      items.push({ el: el, dataIdx: i, kind: kind });
-    }
-    console.log('[sr-drag] 覆盖层=' + items.length);
-  }
-
-  // 找到离鼠标最近的那条线（用于窗口捕获兜底）
-  function nearest(py) {
-    var a = axis(), data = markData();
-    if (!a || !data) return null;
-    var best = null, bestDist = Infinity;
-    for (var i = 0; i < data.length; i++) {
-      var d = data[i], kind = kindOf(d);
-      if (d.yAxis == null || !kind) continue;
-      var y = yOfValue(d.yAxis);
-      if (typeof y !== 'number' || !isFinite(y)) continue;
-      var dist = Math.abs(py - y);
-      if (dist <= BAND / 2 + 8 && dist < bestDist) { bestDist = dist; best = { dataIdx: i, kind: kind }; }
-    }
-    return best;
-  }
-
-  function startDrag(it) {
-    drag = { dataIdx: it.dataIdx, kind: it.kind, el: null };
-    for (var k = 0; k < items.length; k++) {
-      if (items[k].dataIdx === it.dataIdx) drag.el = items[k].el;
-    }
-    console.log('[sr-drag] 开始拖拽 idx=' + it.dataIdx);
-  }
-
-  function onDown(ev) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    var it = ev.currentTarget._sr;
-    if (!it) return;
-    startDrag(it);
-  }
-
-  function onMove(ev) {
-    if (!drag) return;
-    var r = dom.getBoundingClientRect();
-    var py = ev.clientY - r.top;
-    var v = pxToVal(py);
-    if (v == null) return;
-    if (drag.el) drag.el.style.top = (py - BAND / 2) + 'px';
-    applyValue(drag.dataIdx, drag.kind, v);
-    ev.preventDefault();
-  }
-  function onUp() {
-    if (!drag) return;
-    var idx = drag.dataIdx;
-    drag = null;
-    setWidth(idx, 1.6);
-    build();
-  }
-
-  // 兜底：window 捕获阶段监听按下，元素级 stopPropagation 也挡不住
-  window.addEventListener('pointerdown', function (ev) {
-    if (!ev.target || !dom.contains(ev.target)) return;   // 只处理本图表内的事件
-    var r = dom.getBoundingClientRect();
-    var py = ev.clientY - r.top;
-    var hit = nearest(py);
-    console.log('[sr-drag] 指针按下 target=' + ev.target.tagName + ' py=' + py.toFixed(1) +
-                ' hit=' + (hit ? hit.dataIdx : 'null') + ' dragNow=' + (!!drag));
-    if (drag || ev.button !== 0 || !hit) return;
-    startDrag(hit);
-    ev.preventDefault();
-    ev.stopPropagation();
-  }, true);
-  window.addEventListener('pointermove', onMove, true);
-  window.addEventListener('pointerup', onUp, true);
-  window.addEventListener('pointercancel', onUp, true);
-
-  build();
-  console.log('[sr-drag] 就绪：覆盖层 + window捕获兜底');
-  chart.on('dataZoom', function () { setTimeout(build, 0); });
-  window.addEventListener('resize', function () { setTimeout(build, 60); });
-}
-
-function indexKlineOption(klines, name) {
-  var RED = '#d83a3a', GREEN = '#0f9d58';
-  var dates = klines.map(function(k) { return shortDate(k.trade_date); });
-  // ECharts candlestick 数据格式：[open, close, lowest, highest]
-  var kdata = klines.map(function(k) { return [k.open, k.close, k.low, k.high]; });
-  // 收盘价 N 日均线（数据不足前置 null）
-  function ma(n) {
-    var out = [];
-    for (var i = 0; i < kdata.length; i++) {
-      if (i < n - 1) { out.push(null); continue; }
-      var s = 0;
-      for (var j = i - n + 1; j <= i; j++) s += kdata[j][1];
-      out.push(+(s / n).toFixed(2));
-    }
-    return out;
-  }
-  function f(v) { return (v === null || v === undefined) ? '-' : Number(v).toFixed(2); }
-  return {
-    backgroundColor: '#000',
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'cross' },
-      formatter: function(params) {
-        var i = params[0].dataIndex;
-        var k = klines[i];
-        if (!k) return '';
-        var cls = k.pct_chg > 0 ? 'idx-up' : (k.pct_chg < 0 ? 'idx-down' : '');
-        var html = shortDate(k.trade_date) + '<br/>'
-          + '开 ' + f(k.open) + '　收 <span class="' + cls + '">' + f(k.close) + '</span><br/>'
-          + '低 ' + f(k.low) + '　高 ' + f(k.high) + '<br/>'
-          + '涨跌幅 <span class="' + cls + '">' + (k.pct_chg > 0 ? '+' : '') + f(k.pct_chg) + '%</span>';
-        for (var p = 1; p < params.length; p++) {
-          if (params[p].seriesName && params[p].value !== null && params[p].value !== undefined && params[p].value !== '-') {
-            html += '<br/>' + params[p].marker + params[p].seriesName + ' ' + params[p].value;
-          }
-        }
-        return html;
-      }
-    },
-    legend: { top: 0, textStyle: { fontSize: 11 }, data: ['MA5', 'MA10'] },
-    grid: { left: 64, right: 24, top: 30, bottom: 58 },
-    xAxis: { type: 'category', data: dates, boundaryGap: true,
-             axisLabel: { fontSize: 10, interval: Math.max(0, Math.floor(dates.length / 8) - 1) } },
-    yAxis: { type: 'value', scale: true },
-    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 18 }],
-    series: [
-      { name: name, type: 'candlestick', data: kdata,
-        itemStyle: { color: RED, color0: GREEN, borderColor: RED, borderColor0: GREEN },
-        markLine: (function() {
-          const { resistance, support } = computeSupportResistance(kdata);
-          const data = [];
-          resistance.forEach(y => data.push({
-            yAxis: y, symbol: 'none', silent: true,
-            lineStyle: { color: '#e11d48', type: 'solid', width: 1.6 },
-            label: { formatter: '压力 ' + y.toFixed(2), color: '#e11d48', fontSize: 10,
-                     position: 'insideEndTop' }
-          }));
-          support.forEach(y => data.push({
-            yAxis: y, symbol: 'none', silent: true,
-            lineStyle: { color: '#2f81f7', type: 'solid', width: 1.6 },
-            label: { formatter: '支撑 ' + y.toFixed(2), color: '#2f81f7', fontSize: 10,
-                     position: 'insideEndBottom' }
-          }));
-          return data.length ? { symbol: ['none', 'none'], data } : undefined;
-        })()
-      },
-      { name: 'MA5', type: 'line', data: ma(5), showSymbol: false, smooth: true,
-        lineStyle: { width: 1, color: '#e8820c' } },
-      { name: 'MA10', type: 'line', data: ma(10), showSymbol: false, smooth: true,
-        lineStyle: { width: 1, color: '#1a73e8' } },
-    ]
-  };
+  if (!window.KlineModal) return;
+  KlineModal.open({
+    code: code,
+    name: _idxNameMap[code] || code,
+    dataUrl: '/api/market_overview_index_kline?code=' + encodeURIComponent(code) + '&days=400'
+  });
 }
 
 // 表格指标行：行下方插入一行走势图，再次点击移除
@@ -1004,7 +709,6 @@ document.getElementById('metricGroups').addEventListener('click', function(e) {
 
 window.addEventListener('resize', function() {
   if (_kpiChart) _kpiChart.resize();
-  if (_idxChart) _idxChart.resize();
   if (_etfChart) _etfChart.resize();
   if (_cffexChart) _cffexChart.resize();
   Object.keys(_rowCharts).forEach(function(k) { _rowCharts[k].resize(); });
@@ -1126,7 +830,7 @@ function exportPdf() {
     loadScriptOnce('jspdf', 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'),
   ]).then(function() {
     // 冻结所有 ECharts 实例动画，确保截图帧完整
-    var charts = [_kpiChart, _idxChart, _etfChart, _cffexChart].concat(Object.keys(_rowCharts).map(function(k) { return _rowCharts[k]; }));
+    var charts = [_kpiChart, _etfChart, _cffexChart].concat(Object.keys(_rowCharts).map(function(k) { return _rowCharts[k]; }));
     charts.forEach(function(c) { if (c) c.setOption({ animation: false }); });
     var pageEl = document.querySelector('.page');
     return html2canvas(pageEl, {

@@ -1234,19 +1234,26 @@ def api_market_overview_index_kline():
         cur.close()
     finally:
         close_connection(conn)
-    # 升序返回，便于K线按时间正序渲染
+    # 升序返回，便于K线按时间正序渲染；字段结构与统一K线组件（/api/kline）保持一致
     rows = sorted(rows, key=lambda r: str(r['trade_date']))
-    klines = [{
-        'trade_date': str(r['trade_date']),
-        'open': float(r['open']) if r['open'] is not None else None,
-        'high': float(r['high']) if r['high'] is not None else None,
-        'low': float(r['low']) if r['low'] is not None else None,
-        'close': float(r['close']) if r['close'] is not None else None,
-        'pct_chg': float(r['pct_chg']) if r['pct_chg'] is not None else None,
-        'vol': float(r['vol']) if r['vol'] is not None else None,
-        'amount': float(r['amount']) if r['amount'] is not None else None,
-    } for r in rows]
-    return jsonify({'ts_code': code, 'count': len(klines), 'klines': klines})
+    klines, vols, amounts = [], [], []
+    for r in rows:
+        klines.append({
+            'date': _fmt_date(str(r['trade_date'])),
+            'ohlc': [float(r['open']), float(r['close']), float(r['low']), float(r['high'])],
+            'pct_chg': float(r['pct_chg']) if r['pct_chg'] is not None else None,
+        })
+        vols.append(float(r['vol']) if r['vol'] is not None else None)
+        amounts.append(float(r['amount']) if r['amount'] is not None else None)
+    return jsonify({
+        'ts_code': code,
+        'stock_name': None,
+        'klines': klines,
+        'vols': vols,
+        'amounts': amounts,
+        'marks': [],
+        'basic': None,
+    })
 
 
 # 核心宽基ETF类别（与 report_market_overview_metricx.ETF_INDEX_CATEGORIES 一致）
@@ -2272,12 +2279,12 @@ def api_strategy_analysis():
 
 @app.route('/api/strategy_analysis_window')
 def api_strategy_analysis_window():
-    """最近 N 个交易日窗口内各策略选股的 10 日平均最大涨幅/最大跌幅（动态实时计算）。
+    """最近 N 个交易日窗口内各策略选股的 N 日平均最大涨幅/最大跌幅（动态实时计算）。
 
-    口径与 update_strategy_selected_stock_daily.py 一致：
-      max_gain = (max(T+1~T+10 收盘) / T 日收盘 - 1) × 100，
-      max_down = (min(T+1~T+10 收盘) / T 日收盘 - 1) × 100，
-      不足 10 个未来日时按实际已有未来日计算（至少 1 个未来日才计入）。
+    计算周期与统计窗口一致（days=N）：
+      max_gain = (max(T+1~T+N 收盘) / T 日收盘 - 1) × 100，
+      max_down = (min(T+1~T+N 收盘) / T 日收盘 - 1) × 100，
+      不足 N 个未来日时按实际已有未来日计算（至少 1 个未来日才计入）。
     直接从 stock_daily_t 实时取价，不依赖 max_gain_10d/max_down_10d 回填。
     返回：{window_dates, price_end_date, strategies:
            [{strategy, avg_gain, avg_down, sample_count, full_count, partial_count}]}
@@ -2296,10 +2303,10 @@ def api_strategy_analysis_window():
     window_dates = sorted(r['selected_date'] for r in win_rows)
     min_d, max_d = window_dates[0], window_dates[-1]
 
-    # 2. 窗口最晚日之后再取 10 个交易日，保证 T+10 价格可取
+    # 2. 窗口最晚日之后再取 days 个交易日，保证 T+days 价格可取（计算周期与统计窗口一致）
     future_rows = query_db(
         "SELECT DISTINCT trade_date FROM stock_daily_t WHERE trade_date>%s "
-        "ORDER BY trade_date ASC LIMIT 10", (max_d,))
+        "ORDER BY trade_date ASC LIMIT %s", (max_d, days))
     future_dates = [r['trade_date'] for r in future_rows]
     price_end = future_dates[-1] if future_dates else max_d
 
@@ -2327,7 +2334,7 @@ def api_strategy_analysis_window():
         px = price_map.get(code)
         future_closes = None
         if px and td in px:
-            future_closes = [px[d] for d in sorted(px) if d > td][:10]
+            future_closes = [px[d] for d in sorted(px) if d > td][:days]
         for s in (p.get('strategy') or '').split(','):
             s = s.strip()
             if not s:
@@ -2339,7 +2346,7 @@ def api_strategy_analysis_window():
                 continue
             gain = (max(future_closes) / px[td] - 1) * 100
             down = (min(future_closes) / px[td] - 1) * 100
-            is_full = len(future_closes) >= 10
+            is_full = len(future_closes) >= days
             a['gsum'] += gain
             a['dsum'] += down
             a['n'] += 1
@@ -2360,6 +2367,311 @@ def api_strategy_analysis_window():
     return jsonify({'window_dates': window_dates,
                     'price_end_date': price_end,
                     'strategies': strategies})
+
+
+@app.route('/api/strategy_analysis_samples')
+def api_strategy_analysis_samples():
+    """策略结果分析页下钻：返回某策略在日期窗口内的选股样本，并按 days 参数实时计算最大涨/跌幅。
+
+    口径与 /api/strategy_analysis_window 完全一致，直接从 stock_daily_t 取价动态计算，
+    不依赖 strategy_selected_stock_daily_t 表的 max_gain_10d/max_down_10d 回填字段。
+    """
+    strategy = request.args.get('strategy', '').strip()
+    start = request.args.get('start', '').strip()
+    end = request.args.get('end', '').strip()
+    days = request.args.get('days', default=10, type=int)
+    days = max(1, min(days, 60))
+    if not strategy or not start or not end:
+        return jsonify({'error': '缺少 strategy/start/end 参数'}), 400
+
+    rows = query_db(
+        "SELECT ts_code, stock_name, selected_date, strategy, selected "
+        "FROM strategy_selected_stock_daily_t "
+        "WHERE FIND_IN_SET(%s, strategy) AND selected_date>=%s AND selected_date<=%s "
+        "ORDER BY selected_date DESC, ts_code", (strategy, start, end))
+    if rows is None:
+        return jsonify({'error': '数据库连接失败'}), 500
+
+    # 窗口结束日后取最多 days 个交易日，保证 T+days 价格可取（计算周期与统计窗口一致）
+    future_rows = query_db(
+        "SELECT DISTINCT trade_date FROM stock_daily_t WHERE trade_date>%s "
+        "ORDER BY trade_date ASC LIMIT %s", (end, days)) or []
+    future_dates = [r['trade_date'] for r in future_rows]
+    price_end = future_dates[-1] if future_dates else end
+
+    price_rows = query_db(
+        "SELECT ts_code, trade_date, close FROM stock_daily_t "
+        "WHERE trade_date>=%s AND trade_date<=%s AND close>0", (start, price_end)) or []
+    price_map = {}
+    for r in price_rows:
+        price_map.setdefault(r['ts_code'], {})[r['trade_date']] = float(r['close'])
+
+    for r in rows:
+        td = r['selected_date']
+        px = price_map.get(r['ts_code'])
+        future_closes = None
+        if px and td in px:
+            future_closes = [px[d] for d in sorted(px) if d > td][:days]
+        if future_closes:
+            r['max_gain_10d'] = round((max(future_closes) / px[td] - 1) * 100, 2)
+            r['max_down_10d'] = round((min(future_closes) / px[td] - 1) * 100, 2)
+            r['future_days'] = len(future_closes)
+        else:
+            r['max_gain_10d'] = None
+            r['max_down_10d'] = None
+            r['future_days'] = 0
+    return jsonify({'rows': rows, 'total': len(rows)})
+
+
+def _holding_market_value(cur):
+    """计算当前持仓市值：各股票剩余股数 × 最近一个交易日收盘价（股票优先，ETF兜底）。"""
+    cur.execute(
+        "SELECT ts_code, SUM(CASE WHEN trade_type='买入' THEN volume ELSE -volume END) AS qty "
+        "FROM user_stock_trade_t GROUP BY ts_code HAVING qty > 0")
+    total = 0.0
+    for r in cur.fetchall() or []:
+        qty = int(r['qty'] or 0)
+        if qty <= 0:
+            continue
+        cur.execute(
+            "SELECT close FROM stock_daily_t WHERE ts_code=%s ORDER BY trade_date DESC LIMIT 1",
+            (r['ts_code'],))
+        px = cur.fetchone()
+        if not px:
+            cur.execute(
+                "SELECT close FROM etf_daily_t WHERE ts_code=%s ORDER BY trade_date DESC LIMIT 1",
+                (r['ts_code'],))
+            px = cur.fetchone()
+        if px and px['close'] is not None:
+            total += qty * float(px['close'])
+    return round(total, 2)
+
+
+@app.route('/api/account_balance')
+def api_account_balance():
+    """当前登录账号的可用余额/浮动余额（浮动余额 = 可用余额 + 持仓市值）。"""
+    account = session.get('account')
+    if not account:
+        return jsonify({'error': '未登录'}), 401
+    conn = get_mysql_connection()
+    if not conn:
+        return jsonify({'error': '数据库连接失败'}), 500
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT available_yu_e, float_yu_e FROM user_account_t WHERE account=%s",
+                (account,))
+            row = cur.fetchone()
+            if not row:
+                return jsonify({'error': '未找到账户余额记录'}), 404
+            available = float(row['available_yu_e'])
+            holding = _holding_market_value(cur)
+            float_yu_e = round(available + holding, 2)
+            cur.execute(
+                "UPDATE user_account_t SET float_yu_e=%s WHERE account=%s",
+                (float_yu_e, account))
+            conn.commit()
+        return jsonify({'account': account, 'available_yu_e': round(available, 2),
+                        'float_yu_e': float_yu_e, 'holding_value': holding})
+    except Exception as e:
+        app.logger.warning('account_balance 查询失败: %s', e)
+        return jsonify({'error': '查询失败: %s' % e}), 500
+    finally:
+        close_connection(conn)
+
+
+@app.route('/api/stock_trade', methods=['GET', 'POST'])
+def api_stock_trade():
+    """K线买卖记录：查询某只股票某交易日的买卖记录 / 新增一条买卖记录。
+
+    GET  ?code=&trade_date=
+    POST {code, name, trade_date, price, volume, trade_type}
+         price 必须在当日最低价~最高价范围内，volume 必须为100的正整数倍。
+         买入扣减可用余额（不足则拒绝），卖出增加可用余额；随后
+         浮动余额 = 可用余额 + 持仓市值（剩余股数 × 最新收盘价）。
+    """
+    if request.method == 'GET':
+        code = request.args.get('code', '').strip()
+        trade_date = request.args.get('trade_date', '').strip().replace('-', '')
+        if not code:
+            return jsonify({'error': '缺少 code 参数'}), 400
+        if trade_date:
+            rows = query_db(
+                "SELECT id, ts_code, stock_name, trade_date, price, volume, trade_type "
+                "FROM user_stock_trade_t WHERE ts_code=%s AND trade_date=%s ORDER BY id DESC",
+                (code, trade_date))
+        else:
+            # 不传交易日：返回该股票全部买卖记录（用于K线B/S标记）
+            rows = query_db(
+                "SELECT id, ts_code, stock_name, trade_date, price, volume, trade_type "
+                "FROM user_stock_trade_t WHERE ts_code=%s ORDER BY trade_date DESC, id DESC LIMIT 500",
+                (code,))
+        if rows is None:
+            return jsonify({'error': '数据库连接失败'}), 500
+        for r in rows:
+            r['price'] = float(r['price'])
+            td = r.get('trade_date')
+            r['trade_date'] = td.strftime('%Y%m%d') if hasattr(td, 'strftime') else str(td)[:10].replace('-', '')
+        return jsonify({'rows': rows})
+
+    data = request.get_json(silent=True) or {}
+    code = (data.get('code') or '').strip()
+    name = (data.get('stock_name') or data.get('name') or '').strip()
+    trade_date = (data.get('trade_date') or '').strip().replace('-', '')
+    trade_type = (data.get('trade_type') or '').strip()
+    try:
+        price = float(data.get('price'))
+        volume = int(data.get('volume'))
+    except (TypeError, ValueError):
+        return jsonify({'error': '价格或数量格式不正确'}), 400
+    if not code or not trade_date:
+        return jsonify({'error': '缺少股票代码或交易日'}), 400
+    if trade_type not in ('买入', '卖出'):
+        return jsonify({'error': '交易类型只能是买入或卖出'}), 400
+    if volume <= 0 or volume % 100 != 0:
+        return jsonify({'error': '数量必须为100股的正整数倍'}), 400
+    if not math.isfinite(price) or price <= 0:
+        return jsonify({'error': '价格必须为正数'}), 400
+
+    # 校验价格区间：股票优先，ETF 兜底
+    day_row = query_db(
+        "SELECT high, low FROM stock_daily_t WHERE ts_code=%s AND trade_date=%s",
+        (code, trade_date))
+    if day_row is None:
+        return jsonify({'error': '数据库连接失败'}), 500
+    if not day_row:
+        day_row = query_db(
+            "SELECT high, low FROM etf_daily_t WHERE ts_code=%s AND trade_date=%s",
+            (code, trade_date)) or []
+    if not day_row:
+        return jsonify({'error': '未找到该交易日的行情，无法校验价格'}), 400
+    high = float(day_row[0]['high'])
+    low = float(day_row[0]['low'])
+    if price < low - 1e-6 or price > high + 1e-6:
+        return jsonify({'error': '价格需在当日最低价 %.2f ~ 最高价 %.2f 之间' % (low, high)}), 400
+
+    account = session.get('account')
+    if not account:
+        return jsonify({'error': '未登录'}), 401
+    amount = round(price, 3) * volume
+
+    conn = get_mysql_connection()
+    if not conn:
+        return jsonify({'error': '数据库连接失败'}), 500
+    try:
+        with conn.cursor() as cur:
+            # 锁定账户余额行，避免并发超买
+            cur.execute(
+                "SELECT available_yu_e FROM user_account_t WHERE account=%s FOR UPDATE",
+                (account,))
+            bal = cur.fetchone()
+            if not bal:
+                conn.rollback()
+                return jsonify({'error': '未找到账户余额记录'}), 400
+            available = float(bal['available_yu_e'])
+            if trade_type == '买入' and available < amount - 1e-6:
+                conn.rollback()
+                return jsonify({'error': '可用余额不足'}), 400
+
+            cur.execute(
+                "INSERT INTO user_stock_trade_t "
+                "(ts_code, stock_name, trade_date, price, volume, trade_type) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (code, name, trade_date, round(price, 3), volume, trade_type))
+
+            if trade_type == '买入':
+                available -= amount
+            else:
+                available += amount
+            available = round(available, 2)
+            # 浮动余额 = 可用余额 + 持仓市值（剩余股数 × 最近收盘价）
+            holding = _holding_market_value(cur)
+            float_yu_e = round(available + holding, 2)
+            cur.execute(
+                "UPDATE user_account_t SET available_yu_e=%s, float_yu_e=%s WHERE account=%s",
+                (available, float_yu_e, account))
+            conn.commit()
+        return jsonify({'ok': True, 'available_yu_e': available,
+                        'float_yu_e': float_yu_e, 'holding_value': holding})
+    except Exception as e:
+        conn.rollback()
+        app.logger.warning('stock_trade 保存失败: %s', e)
+        return jsonify({'error': '保存失败: %s' % e}), 500
+    finally:
+        close_connection(conn)
+
+
+@app.route('/api/simulated_trades')
+def api_simulated_trades():
+    """模拟交易：按股票汇总买卖记录并计算至最新收盘的收益率。
+
+    收益口径：
+      买入总金额 = Σ(买入数量 × 买入价)
+      卖出总金额 = Σ(卖出数量 × 卖出价) + 剩余未卖股数 × 最新收盘价
+      收益率 = (卖出总金额 - 买入总金额) / 买入总金额 × 100
+    """
+    agg = query_db(
+        "SELECT ts_code, MAX(stock_name) AS stock_name, trade_type, "
+        "       SUM(volume) AS vol, SUM(volume * price) AS amt "
+        "FROM user_stock_trade_t GROUP BY ts_code, trade_type")
+    if agg is None:
+        return jsonify({'error': '数据库连接失败'}), 500
+
+    stats = {}
+    for r in agg:
+        s = stats.setdefault(r['ts_code'], {
+            'ts_code': r['ts_code'], 'stock_name': r['stock_name'] or '',
+            'buy_volume': 0, 'buy_amount': 0.0,
+            'sell_volume': 0, 'sell_amount': 0.0,
+        })
+        if r['stock_name'] and not s['stock_name']:
+            s['stock_name'] = r['stock_name']
+        if r['trade_type'] == '买入':
+            s['buy_volume'] += int(r['vol'] or 0)
+            s['buy_amount'] += float(r['amt'] or 0)
+        elif r['trade_type'] == '卖出':
+            s['sell_volume'] += int(r['vol'] or 0)
+            s['sell_amount'] += float(r['amt'] or 0)
+
+    rows = []
+    for code, s in stats.items():
+        if s['buy_volume'] <= 0 or s['buy_amount'] <= 0:
+            continue   # 仅统计有买入记录的股票
+        px = query_db(
+            "SELECT trade_date, close FROM stock_daily_t WHERE ts_code=%s "
+            "ORDER BY trade_date DESC LIMIT 1", (code,)) or []
+        if not px:
+            px = query_db(
+                "SELECT trade_date, close FROM etf_daily_t WHERE ts_code=%s "
+                "ORDER BY trade_date DESC LIMIT 1", (code,)) or []
+        latest_close = float(px[0]['close']) if px else None
+        latest_date = px[0]['trade_date'] if px else None
+        # 未卖出的剩余股数按最新收盘价折算，一并计入卖出总金额
+        holding_qty = max(0, s['buy_volume'] - s['sell_volume'])
+        holding_value = (holding_qty * latest_close) if latest_close is not None else None
+        if holding_value is None:
+            sell_amt = None
+        else:
+            sell_amt = s['sell_amount'] + holding_value
+        profit_amt = (sell_amt - s['buy_amount']) if sell_amt is not None else None
+        profit_pct = (profit_amt / s['buy_amount'] * 100) if profit_amt is not None else None
+        rows.append({
+            'ts_code': code,
+            'stock_name': s['stock_name'],
+            'buy_volume': s['buy_volume'],
+            'buy_amount': round(s['buy_amount'], 2),
+            'sell_volume': s['sell_volume'],
+            'sell_amount': round(s['sell_amount'], 2),
+            'holding_volume': holding_qty,
+            'holding_value': round(holding_value, 2) if holding_value is not None else None,
+            'latest_close': latest_close,
+            'latest_date': str(latest_date).replace('-', '') if latest_date else None,
+            'profit_amount': round(profit_amt, 2) if profit_amt is not None else None,
+            'profit_pct': round(profit_pct, 2) if profit_pct is not None else None,
+        })
+
+    rows.sort(key=lambda x: (x['profit_pct'] is None, -(x['profit_pct'] or 0)))
+    return jsonify({'rows': rows, 'total': len(rows)})
 
 
 @app.route('/api/strategies_meta')
@@ -2883,27 +3195,28 @@ def _normalize_sr_code(code):
 
 
 def _resolve_sr_ts_code(code):
-    """把 6 位代码补全为 stock_daily_t 实际使用的 ts_code（如 600000.SH）。
-
-    个股行情表中查不到时回退到 etf_basic_t，保证 ETF 的压力/支撑/趋势线
-    同样可以按 ts_code 存取（stock_line_t 以 ts_code 为主键）。
-    """
+    """把 6 位代码补全为 stock_daily_t 实际使用的 ts_code（如 600000.SH）。"""
     rows = query_db(
         "SELECT DISTINCT ts_code FROM stock_daily_t "
         "WHERE ts_code = %s OR ts_code LIKE %s LIMIT 3",
         (code, code + '.%'),
     )
-    if rows:
-        for r in rows:
-            if r['ts_code'] == code:
-                return code
-        return rows[0]['ts_code']
-    etf_rows = query_db(
+    if not rows:
+        return None
+    for r in rows:
+        if r['ts_code'] == code:
+            return code
+    return rows[0]['ts_code']
+
+
+def _resolve_etf_ts_code(code):
+    """把 ETF 代码补全为 etf_basic_t 实际使用的 ts_code（如 588000.SH）。"""
+    rows = query_db(
         "SELECT ts_code FROM etf_basic_t "
         "WHERE ts_code = %s OR ts_code LIKE %s LIMIT 1",
         (code, code + '.%'),
     )
-    return etf_rows[0]['ts_code'] if etf_rows else None
+    return rows[0]['ts_code'] if rows else None
 
 
 def _parse_sr_levels(value):
@@ -2949,6 +3262,55 @@ def _parse_trend_lines(value):
                         'e': [str(e[0]), round(float(e[1]), 2)]})
         except (TypeError, ValueError):
             continue
+    return out
+
+
+def _to_sr_levels(value):
+    """请求体中的压力/支撑位 → 保留两位小数的数字列表（非法值抛 ValueError）。"""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 10:
+        raise ValueError('resistance/support 须为不超过 10 个元素的数组')
+    out = []
+    for x in value:
+        try:
+            f = float(x)
+        except (TypeError, ValueError):
+            raise ValueError('resistance/support 须为数字数组且不超过 10 个')
+        if not math.isfinite(f):
+            raise ValueError('resistance/support 须为数字数组且不超过 10 个')
+        out.append(round(f, 2))
+    return out
+
+
+def _to_trend_lines(value):
+    """请求体中的趋势线 → [{s:[日期,价格], e:[日期,价格]}]（非法值抛 ValueError）。"""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 10:
+        raise ValueError('trend_lines 须为不超过 10 个元素的数组')
+    out = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError('trend_lines 元素须为 {s:[日期,价格],e:[日期,价格]}')
+        pts = []
+        for key in ('s', 'e'):
+            p = item.get(key)
+            if not (isinstance(p, list) and len(p) == 2):
+                raise ValueError('trend_lines 元素须为 {s:[日期,价格],e:[日期,价格]}')
+            d = str(p[0]).strip()
+            try:
+                datetime.strptime(d, '%Y-%m-%d')
+            except ValueError:
+                raise ValueError('趋势线日期须为 YYYY-MM-DD')
+            try:
+                f = float(p[1])
+            except (TypeError, ValueError):
+                raise ValueError('趋势线价格须为数字')
+            if not math.isfinite(f) or f <= 0:
+                raise ValueError('趋势线价格须为大于0的数字')
+            pts.append([d, round(f, 2)])
+        out.append({'s': pts[0], 'e': pts[1]})
     return out
 
 
@@ -3036,55 +3398,10 @@ def api_save_stock_sr_levels():
     if not code:
         return jsonify({'ok': False, 'error': 'code 必填且须为 6 位数字'}), 400
 
-    def to_levels(value):
-        if value is None:
-            return []
-        if not isinstance(value, list) or len(value) > 10:
-            raise ValueError('resistance/support 须为不超过 10 个元素的数组')
-        out = []
-        for x in value:
-            try:
-                f = float(x)
-            except (TypeError, ValueError):
-                raise ValueError('resistance/support 须为数字数组且不超过 10 个')
-            if not math.isfinite(f):
-                raise ValueError('resistance/support 须为数字数组且不超过 10 个')
-            out.append(round(f, 2))
-        return out
-
-    def to_trends(value):
-        if value is None:
-            return []
-        if not isinstance(value, list) or len(value) > 10:
-            raise ValueError('trend_lines 须为不超过 10 个元素的数组')
-        out = []
-        for item in value:
-            if not isinstance(item, dict):
-                raise ValueError('trend_lines 元素须为 {s:[日期,价格],e:[日期,价格]}')
-            pts = []
-            for key in ('s', 'e'):
-                p = item.get(key)
-                if not (isinstance(p, list) and len(p) == 2):
-                    raise ValueError('trend_lines 元素须为 {s:[日期,价格],e:[日期,价格]}')
-                d = str(p[0]).strip()
-                try:
-                    datetime.strptime(d, '%Y-%m-%d')
-                except ValueError:
-                    raise ValueError('趋势线日期须为 YYYY-MM-DD')
-                try:
-                    f = float(p[1])
-                except (TypeError, ValueError):
-                    raise ValueError('趋势线价格须为数字')
-                if not math.isfinite(f) or f <= 0:
-                    raise ValueError('趋势线价格须为大于0的数字')
-                pts.append([d, round(f, 2)])
-            out.append({'s': pts[0], 'e': pts[1]})
-        return out
-
     try:
-        resistance = to_levels(data.get('resistance'))
-        support = to_levels(data.get('support'))
-        trend_lines = to_trends(data.get('trend_lines'))
+        resistance = _to_sr_levels(data.get('resistance'))
+        support = _to_sr_levels(data.get('support'))
+        trend_lines = _to_trend_lines(data.get('trend_lines'))
     except (TypeError, ValueError) as e:
         return jsonify({'ok': False, 'error': str(e)}), 400
 
@@ -3115,6 +3432,83 @@ def api_save_stock_sr_levels():
         return jsonify({'ok': True})
     except Exception as e:
         app.logger.warning('stock_sr_levels 保存失败: %s', e)
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        close_connection(conn)
+
+
+@app.route('/api/etf_line_levels')
+def api_get_etf_line_levels():
+    """读取某只 ETF 保存在 etf_line_t 中的压力位/支撑位/趋势线。"""
+    code = _normalize_sr_code(request.args.get('code'))
+    if not code:
+        return jsonify({'ok': False, 'error': 'code 必填且须为 6 位数字'}), 400
+    ts_code = _resolve_etf_ts_code(code)
+    if not ts_code:
+        return jsonify({'ok': True, 'resistance': [], 'support': [], 'trend_lines': []})
+
+    rows = query_db("""
+        SELECT resistance_levels, support_levels, trend_lines
+        FROM etf_line_t
+        WHERE ts_code = %s
+        LIMIT 1
+    """, (ts_code,))
+    if rows is None:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    if not rows:
+        return jsonify({'ok': True, 'resistance': [], 'support': [], 'trend_lines': []})
+
+    row = rows[0]
+    return jsonify({
+        'ok': True,
+        'resistance': _parse_sr_levels(row['resistance_levels']),
+        'support': _parse_sr_levels(row['support_levels']),
+        'trend_lines': _parse_trend_lines(row['trend_lines']),
+    })
+
+
+@app.route('/api/etf_line_levels', methods=['POST'])
+def api_save_etf_line_levels():
+    """保存用户调整后的 ETF 压力位、支撑位与趋势线到 etf_line_t（按 ETF 代码唯一）。"""
+    data = request.get_json(silent=True) or {}
+    code = _normalize_sr_code(data.get('code'))
+    if not code:
+        return jsonify({'ok': False, 'error': 'code 必填且须为 6 位数字'}), 400
+
+    try:
+        resistance = _to_sr_levels(data.get('resistance'))
+        support = _to_sr_levels(data.get('support'))
+        trend_lines = _to_trend_lines(data.get('trend_lines'))
+    except (TypeError, ValueError) as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+
+    ts_code = _resolve_etf_ts_code(code)
+    if not ts_code:
+        app.logger.warning('etf_line_levels: 未找到 %s 的 ETF 基础信息，跳过保存', code)
+        return jsonify({'ok': True})
+
+    conn = get_mysql_connection()
+    if not conn:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO etf_line_t (ts_code, resistance_levels, support_levels, trend_lines)
+                VALUES (%s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE
+                    resistance_levels = VALUES(resistance_levels),
+                    support_levels = VALUES(support_levels),
+                    trend_lines = VALUES(trend_lines)
+            """, (
+                ts_code,
+                json.dumps(resistance, separators=(',', ':')),
+                json.dumps(support, separators=(',', ':')),
+                json.dumps(trend_lines, separators=(',', ':')),
+            ))
+            conn.commit()
+        return jsonify({'ok': True})
+    except Exception as e:
+        app.logger.warning('etf_line_levels 保存失败: %s', e)
         return jsonify({'ok': False, 'error': str(e)}), 500
     finally:
         close_connection(conn)

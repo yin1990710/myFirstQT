@@ -487,7 +487,7 @@ function openKlineModal(ev, trEl, code){
   _klineModalName = name;
   _klineModalSrLoaded = false;
   if (window.AddToPool) AddToPool.reset();
-  klineModalTitle.textContent = (name ? name + ' ' : '') + code + ' 近400日K线';
+  klineModalTitle.textContent = (name ? name + ' ' : '') + code;
   klineModalBody.innerHTML = '<div class="kline-loading">加载K线…</div>';
   klineModal.style.display = 'flex';
   loadKline(code);

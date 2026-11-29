@@ -1,11 +1,13 @@
 /* 统一 K 线浮层组件（以策略回测与分析-策略选股结果页为基准）
    依赖：echarts、/static/kline_chart.js（KlineChart.render）
    用法：
-     KlineModal.open({ code, name, nav: { prevDisabled, nextDisabled, onPrev, onNext }, dataUrl });
+     KlineModal.open({ code, name, nav: { prevDisabled, nextDisabled, onPrev, onNext },
+                       dataUrl, lineApi });
      KlineModal.close();
      KlineModal.currentCode();
    nav 由页面按自身列表顺序计算；点上一只/下一只时回调页面重新 open。
-   dataUrl：自定义 K 线数据接口（默认 /api/kline?code=xxx），ETF 场景传 /api/etf_kline?code=xxx。 */
+   dataUrl：K 线数据接口（默认 /api/kline?code=xxx），ETF 场景传 /api/etf_kline?code=xxx；
+   lineApi：压力/支撑/趋势线存取接口（默认 /api/stock_sr_levels），ETF 场景传 /api/etf_line_levels。 */
 (function () {
   'use strict';
 
@@ -21,6 +23,7 @@
     '        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="kc50" title="叠加科创50 MA5">科创50MA5</button>' +
     '        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="zzqz" title="叠加中证全指 MA5">中证全指MA5</button>' +
     '        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="cyb" title="叠加创业板指数 MA5">创业板MA5</button>' +
+    '        <button class="kline-modal-sr kline-idx-btn" type="button" data-boll-toggle="1" title="布林线（20,2），开启后隐藏均线与压力/支撑/趋势线">BOLL</button>' +
     '        <button class="kline-modal-sr" type="button" id="addToPoolBtn" title="加入我的股票池">+我的股票池</button>' +
     '        <button class="kline-modal-sr" type="button" id="monitorAlertBtn" title="设置监控预警">+监控</button>' +
     '        <button class="kline-modal-sr" type="button" data-sr-add="res" title="新增压力线">+ 压力</button>' +
@@ -35,7 +38,8 @@
     '</div>';
 
   var modal = null, body = null, titleEl = null, prevBtn = null, nextBtn = null, fsBtn = null;
-  var state = { code: null, name: '', date: '', nav: null, srLoaded: false, dataUrl: '', stockActions: true };
+  var state = { code: null, name: '', date: '', nav: null, srLoaded: false,
+                dataUrl: '', lineApi: '/api/stock_sr_levels' };
   var bound = false;
 
   function q(sel) { return modal ? modal.querySelector(sel) : null; }
@@ -78,7 +82,7 @@
       });
       // 即使两条线都被删光也要保存空数组，否则下次打开被删的线会重新出现
       var trendLines = (typeof chart.__trendLines === 'function') ? chart.__trendLines() : [];
-      fetch('/api/stock_sr_levels', {
+      fetch(state.lineApi, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: code, resistance: resistance, support: support,
@@ -98,6 +102,10 @@
 
   function close() {
     if (!modal) return;
+    // BOLL 模式下压力/支撑线被临时隐藏（markLine.data 为空），关闭前先恢复，
+    // 避免把空线条误写回数据库导致已保存的线被清空
+    var chart = body && body._echart;
+    if (chart && chart.__bollOn && chart.__setBoll) chart.__setBoll(false);
     saveSrLevels();
     var card = q('.kline-modal-card');
     if (card) card.classList.remove('is-full');
@@ -120,6 +128,10 @@
     state.nav = null;
     state.srLoaded = false;
     state.dataUrl = '';
+    state.lineApi = '/api/stock_sr_levels';
+    var bollBtn = q('[data-boll-toggle]');
+    if (bollBtn) bollBtn.classList.remove('active');
+    hideTradeCard();
   }
 
   // ---- 叠加指数 MA5 ----
@@ -185,7 +197,7 @@
       // 优先读取数据库保存的压力/支撑位（读取成功才允许关闭时回写，避免误清空）
       var sr = null, srLoaded = false;
       try {
-        var r = await fetch('/api/stock_sr_levels?code=' + encodeURIComponent(code));
+        var r = await fetch(state.lineApi + '?code=' + encodeURIComponent(code));
         if (r.ok) { sr = await r.json(); srLoaded = true; }
       } catch (e) { srLoaded = false; }
       if (state.code !== code) return;
@@ -198,24 +210,24 @@
       }
       KlineChart.render(body, klines, vols, amounts, d.marks || [], code,
                         d.stock_name || name, sr, d.basic);
+      // 点击某日K线：弹出买卖记录卡片
+      var inst = body._echart;
+      if (inst) {
+        inst.on('click', function (p) {
+          if (!p || p.componentType !== 'series' || p.seriesType !== 'candlestick') return;
+          var r = (inst.__rows || [])[p.dataIndex];
+          if (!r) return;
+          openTradeCard(code, d.stock_name || name, inst.__rows || [], p.dataIndex,
+                        p.event && p.event.event);
+        });
+      }
+      refreshTradeMarks(code);   // 在K线上标注已有的买(B)/卖(S)记录
       reapplyIndexes();   // 恢复已开启的指数 MA5 叠加
       // 浮层已可见，延迟校正图表尺寸
       setTimeout(function () { if (body._echart) body._echart.resize(); }, 30);
     } catch (e) {
       if (state.code === code) body.innerHTML = '<div class="kline-loading">K线数据加载失败: ' + e + '</div>';
     }
-  }
-
-  // 非个股（如 ETF）场景隐藏股票专属操作：+我的股票池 / +监控 / 压力支撑趋势线
-  function setStockActions(on) {
-    if (!modal) return;
-    ['addToPoolBtn', 'monitorAlertBtn'].forEach(function (id) {
-      var b = document.getElementById(id);
-      if (b) b.style.display = on ? '' : 'none';
-    });
-    modal.querySelectorAll('[data-sr-add], [data-trend-add]').forEach(function (b) {
-      b.style.display = on ? '' : 'none';
-    });
   }
 
   async function open(opts) {
@@ -229,19 +241,201 @@
       return;
     }
     close();
-    titleEl.textContent = (name ? name + ' ' : '') + code + ' 近400日K线';
+    titleEl.textContent = (name ? name + ' ' : '') + code;
     body.innerHTML = '<div class="kline-loading">加载K线数据中…</div>';
     modal.style.display = 'flex';
     state.code = code;
     state.name = name;
     state.date = '';
     state.dataUrl = (opts && opts.dataUrl) || '';
-    state.stockActions = !(opts && opts.stockActions === false);
-    setStockActions(state.stockActions);
+    state.lineApi = (opts && opts.lineApi) || '/api/stock_sr_levels';
+    state.onTradeSaved = (opts && typeof opts.onTradeSaved === 'function') ? opts.onTradeSaved : null;
     if (window.AddToPool) AddToPool.reset();
     applyNav(opts.nav);
     markIndexButtons();
+    var bollBtnEl = q('[data-boll-toggle]');
+    if (bollBtnEl) bollBtnEl.classList.remove('active');   // 新图表默认不显示BOLL
     await load(code, name);
+  }
+
+  // ---- 点击K线：买入/卖出记录浮层 ----
+  var tradeCard = null, tradeCtx = null;
+
+  function ensureTradeCard() {
+    if (tradeCard) return tradeCard;
+    var wrap = document.createElement('div');
+    wrap.className = 'kt-card';
+    wrap.innerHTML =
+      '<div class="kt-head"><span class="kt-title" id="ktTitle"></span>' +
+      '<button class="kt-close" type="button" id="ktClose" title="关闭">×</button></div>' +
+      '<div class="kt-row"><label class="kt-label-wide">交易日</label>' +
+      '<div class="kt-step"><button type="button" id="ktPrevDay" title="前一交易日">-</button>' +
+      '<span class="kt-date" id="ktSub"></span>' +
+      '<button type="button" id="ktNextDay" title="后一交易日">+</button></div></div>' +
+      '<div class="kt-row"><label>操作</label>' +
+      '<select id="ktType"><option value="买入">买入</option><option value="卖出">卖出</option></select></div>' +
+      '<div class="kt-row"><label>数量</label>' +
+      '<div class="kt-step"><button type="button" data-step="-1">-</button>' +
+      '<input id="ktQty" type="number" min="100" step="100" value="100">' +
+      '<button type="button" data-step="1">+</button><span class="kt-unit">股</span></div></div>' +
+      '<div class="kt-row"><label>价格</label>' +
+      '<input id="ktPrice" type="number" step="0.001">' +
+      '<span class="kt-range" id="ktRange"></span></div>' +
+      '<div class="kt-actions"><button class="kt-confirm" type="button" id="ktConfirm">确认</button></div>' +
+      '<div class="kt-msg" id="ktMsg"></div>' +
+      '<div class="kt-list" id="ktList"></div>';
+    document.body.appendChild(wrap);
+    tradeCard = wrap;
+    wrap.querySelector('#ktClose').addEventListener('click', hideTradeCard);
+    wrap.querySelector('#ktConfirm').addEventListener('click', submitTrade);
+    wrap.querySelector('#ktPrevDay').addEventListener('click', function () { stepTradeDay(-1); });
+    wrap.querySelector('#ktNextDay').addEventListener('click', function () { stepTradeDay(1); });
+    var stepBtns = wrap.querySelectorAll('[data-step]');
+    for (var i = 0; i < stepBtns.length; i++) {
+      stepBtns[i].addEventListener('click', function () {
+        var inp = tradeCard.querySelector('#ktQty');
+        var v = parseInt(inp.value, 10) || 0;
+        v += Number(this.getAttribute('data-step')) * 100;
+        if (v < 100) v = 100;
+        inp.value = v;
+      });
+    }
+    // 点击卡片外区域收起
+    document.addEventListener('pointerdown', function (ev) {
+      if (!tradeCard || tradeCard.style.display !== 'block') return;
+      if (tradeCard.contains(ev.target)) return;
+      hideTradeCard();
+    }, true);
+    return wrap;
+  }
+
+  function hideTradeCard() {
+    if (tradeCard) tradeCard.style.display = 'none';
+    tradeCtx = null;
+  }
+
+  // 拉取该股票全部买卖记录，在K线上标注 B（买入）/ S（卖出）
+  function refreshTradeMarks(code) {
+    fetch('/api/stock_trade?code=' + encodeURIComponent(code))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (state.code !== code) return;
+        var inst = body && body._echart;
+        if (inst && inst.__setTradeMarks) inst.__setTradeMarks(d.rows || []);
+      })
+      .catch(function () {});
+  }
+
+  function positionTradeCard(card, ev) {
+    var x = (ev && ev.clientX) || (window.innerWidth / 2);
+    var y = (ev && ev.clientY) || (window.innerHeight / 2);
+    card.style.left = '0px';
+    card.style.top = '0px';
+    var w = card.offsetWidth || 268, h = card.offsetHeight || 260;
+    var left = Math.min(x + 14, window.innerWidth - w - 12);
+    var top = Math.min(y + 14, window.innerHeight - h - 12);
+    card.style.left = Math.max(12, left) + 'px';
+    card.style.top = Math.max(12, top) + 'px';
+  }
+
+  function loadTradeRecords() {
+    if (!tradeCtx || !tradeCard) return;
+    var ctx = tradeCtx;
+    var listEl = tradeCard.querySelector('#ktList');
+    listEl.innerHTML = '<div class="kt-empty">暂无买卖记录</div>';
+    fetch('/api/stock_trade?code=' + encodeURIComponent(ctx.code) +
+          '&trade_date=' + encodeURIComponent(ctx.date))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!tradeCtx || tradeCtx.date !== ctx.date || tradeCtx.code !== ctx.code) return;
+        var rows = d.rows || [];
+        if (!rows.length) return;
+        var html = '<div class="kt-list-title">当日买卖记录</div>';
+        rows.forEach(function (r) {
+          var cls = r.trade_type === '买入' ? 'kt-buy' : 'kt-sell';
+          html += '<div class="kt-item"><span class="' + cls + '">' + r.trade_type + '</span>' +
+                  '<span>' + r.volume + '股</span><span>@' + Number(r.price).toFixed(2) + '</span></div>';
+        });
+        listEl.innerHTML = html;
+      })
+      .catch(function () {});
+  }
+
+  // 在卡片内前后切换交易日：价格默认值与可填区间同步改为新交易日的收盘/最高/最低
+  function stepTradeDay(delta) {
+    if (!tradeCtx) return;
+    applyTradeDay(tradeCtx.index + delta);
+  }
+
+  function applyTradeDay(idx) {
+    var ctx = tradeCtx;
+    if (!ctx || !ctx.rows || !ctx.rows.length) return;
+    if (idx < 0) idx = 0;
+    if (idx > ctx.rows.length - 1) idx = ctx.rows.length - 1;
+    var row = ctx.rows[idx];
+    if (!row) return;
+    ctx.index = idx;
+    ctx.date = row.date;
+    // ohlc 顺序为 [开, 收, 最低, 最高]
+    ctx.low = Number(row.ohlc[2]);
+    ctx.high = Number(row.ohlc[3]);
+    var card = tradeCard;
+    card.querySelector('#ktSub').textContent = row.date;
+    var priceEl = card.querySelector('#ktPrice');
+    priceEl.value = Number(row.ohlc[1]).toFixed(2);
+    priceEl.min = ctx.low;
+    priceEl.max = ctx.high;
+    card.querySelector('#ktRange').textContent =
+      '区间 ' + ctx.low.toFixed(2) + ' ~ ' + ctx.high.toFixed(2);
+    card.querySelector('#ktPrevDay').disabled = idx <= 0;
+    card.querySelector('#ktNextDay').disabled = idx >= ctx.rows.length - 1;
+    var msg = card.querySelector('#ktMsg');
+    msg.textContent = '';
+    msg.className = 'kt-msg';
+    loadTradeRecords();
+  }
+
+  function openTradeCard(code, name, rows, index, ev) {
+    var card = ensureTradeCard();
+    tradeCtx = { code: code, name: name || '', rows: rows || [], index: index };
+    card.querySelector('#ktTitle').textContent = (tradeCtx.name ? tradeCtx.name + ' ' : '') + code;
+    card.querySelector('#ktQty').value = 100;
+    card.querySelector('#ktType').value = '买入';
+    card.style.display = 'block';
+    applyTradeDay(index);
+    positionTradeCard(card, ev);
+  }
+
+  function submitTrade() {
+    if (!tradeCtx || !tradeCard) return;
+    var ctx = tradeCtx;
+    var msg = tradeCard.querySelector('#ktMsg');
+    var type = tradeCard.querySelector('#ktType').value;
+    var qty = parseInt(tradeCard.querySelector('#ktQty').value, 10);
+    var price = parseFloat(tradeCard.querySelector('#ktPrice').value);
+    function err(t) { msg.textContent = t; }
+    if (!qty || qty < 100 || qty % 100 !== 0) { err('数量必须为100股的正整数倍'); return; }
+    if (!isFinite(price) || price <= 0) { err('请输入有效价格'); return; }
+    if (price < ctx.low - 1e-6 || price > ctx.high + 1e-6) {
+      err('价格需在 ' + ctx.low.toFixed(2) + ' ~ ' + ctx.high.toFixed(2) + ' 之间');
+      return;
+    }
+    var btn = tradeCard.querySelector('#ktConfirm');
+    btn.disabled = true;
+    fetch('/api/stock_trade', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: ctx.code, stock_name: ctx.name, trade_date: ctx.date,
+                             price: price, volume: qty, trade_type: type })
+    }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        btn.disabled = false;
+        if (!res.ok || !res.d.ok) { err((res.d && res.d.error) || '保存失败'); return; }
+        hideTradeCard();          // 保存成功后关闭浮层
+        refreshTradeMarks(ctx.code);   // 刷新K线上的B/S标记
+        if (typeof state.onTradeSaved === 'function') state.onTradeSaved(res.d);
+      })
+      .catch(function () { btn.disabled = false; err('保存失败，请重试'); });
   }
 
   // ---- 全屏：整块图表区（含K线、压力/支撑线、趋势线及手柄）等比例缩放 ----
@@ -306,6 +500,16 @@
       // 叠加指数 MA5 开关
       var idxBtn = e.target.closest('[data-index-overlay]');
       if (idxBtn) { toggleIndex(idxBtn.getAttribute('data-index-overlay')); return; }
+      // BOLL 布林线开关：开启时隐藏均线与压力/支撑/趋势线，再次点击恢复
+      var bollBtn = e.target.closest('[data-boll-toggle]');
+      if (bollBtn) {
+        var bc = body && body._echart;
+        if (bc && bc.__setBoll) {
+          bc.__setBoll(!bc.__bollOn);
+          bollBtn.classList.toggle('active', !!bc.__bollOn);
+        }
+        return;
+      }
       var chart = body && body._echart;
       // 顶部「+趋势」：进入趋势线绘制模式（点两次K线成线）
       if (e.target.closest('[data-trend-add]')) {

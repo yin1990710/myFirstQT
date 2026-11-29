@@ -1,7 +1,7 @@
 /* 统一 K 线渲染组件（与策略回测与分析-策略选股结果页保持一致）
    用法：KlineChart.render(container, klines, vols, amounts, marks, code, stockName, srLevels, basic) */
 (function () {
-function setupDraggableMarkLines(chart, seriesIdx, initTrends) {
+function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx) {
   if (!chart) return;
   var RES = '#e11d48', SUP = '#2f81f7', TREND = '#a855f7';
   var BAND = 28;              // 抓取带高度（像素）
@@ -329,6 +329,8 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends) {
     };
   }
   function applyAll() {
+    // BOLL 模式下图例/叠加切换后仍需保持「只显示BOLL」的状态
+    if (chart.__bollOn && chart.__setBoll) { chart.__setBoll(true); return; }
     var opt = chart.getOption();
     var series = (opt.series || []).filter(function (s) {
       return s.name !== '__trend__' && String(s.id || '').indexOf('idx-') !== 0;
@@ -354,6 +356,49 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends) {
   }
   chart.__trendLines = function () {
     return trends.map(function (t) { return { s: [t.s[0], t.s[1]], e: [t.e[0], t.e[1]] }; });
+  };
+
+  // ---- BOLL 布林线模式：显示上/中/下轨，隐藏均线与压力/支撑/趋势线 ----
+  function bollLineSeries(id, name, data, color) {
+    return {
+      id: id, name: name, type: 'line', data: data || [],
+      xAxisIndex: 0, yAxisIndex: 0,
+      showSymbol: false, smooth: true, silent: true, z: 3,
+      lineStyle: { width: 1.1, color: color },
+      itemStyle: { color: color }
+    };
+  }
+  chart.__bollOn = false;
+  chart.__setBoll = function (on) {
+    chart.__bollOn = !!on;
+    var opt = chart.getOption();
+    var series = (opt.series || []).filter(function (s) {
+      var id = String(s.id || '');
+      return s.name !== '__trend__' && id.indexOf('idx-') !== 0 && id.indexOf('boll-') !== 0;
+    });
+    series = series.map(function (s) {
+      if (s.name === 'MA5') s.data = on ? [] : ((bollCtx && bollCtx.ma5) || []);
+      else if (s.name === 'MA30') s.data = on ? [] : ((bollCtx && bollCtx.ma30) || []);
+      else if (s.name === '日K') s.markLine = { symbol: ['none', 'none'],
+                                                data: on ? [] : ((bollCtx && bollCtx.markLineData) || []) };
+      return s;
+    });
+    Object.keys(indexOverlays).forEach(function (k) {
+      var s = overlaySeries(k);
+      if (s) series.push(s);
+    });
+    if (on) {
+      var b = (bollCtx && bollCtx.boll) || {};
+      series.push(bollLineSeries('boll-up', 'BOLL上轨', b.upper, '#e11d48'));
+      series.push(bollLineSeries('boll-mid', 'BOLL中轨', b.mid, '#f5a623'));
+      series.push(bollLineSeries('boll-low', 'BOLL下轨', b.lower, '#2f81f7'));
+    } else {
+      trends.forEach(function (t, i) { series.push(trendSeries(t, i)); });
+    }
+    chart.setOption({ series: series }, { replaceMerge: ['series'] });
+    if (layer) layer.style.display = on ? 'none' : '';
+    build();
+    if (bollCtx && typeof bollCtx.onToggle === 'function') bollCtx.onToggle(chart.__bollOn);
   };
 
   // 顶部提示条
@@ -555,6 +600,32 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends) {
   window.addEventListener('resize', function () { setTimeout(build, 60); });
 }
 
+// BOLL 布林带：中轨=收盘价 N 日均值，上下轨=中轨 ± k 倍标准差
+function computeBoll(candle, period, k) {
+  const n = candle.length;
+  const mid = [], upper = [], lower = [];
+  for (let i = 0; i < n; i++) {
+    if (i < period - 1) { mid.push(null); upper.push(null); lower.push(null); continue; }
+    let sum = 0, cnt = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const c = candle[j] && candle[j][1];
+      if (c != null) { sum += c; cnt++; }
+    }
+    if (!cnt) { mid.push(null); upper.push(null); lower.push(null); continue; }
+    const m = sum / cnt;
+    let varSum = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const c = candle[j] && candle[j][1];
+      if (c != null) varSum += (c - m) * (c - m);
+    }
+    const sd = Math.sqrt(varSum / cnt);
+    mid.push(+m.toFixed(3));
+    upper.push(+(m + k * sd).toFixed(3));
+    lower.push(+(m - k * sd).toFixed(3));
+  }
+  return { mid, upper, lower };
+}
+
 function renderInlineChart(container, klines, vols, amounts, marks, code, stockName, srLevels, basic) {
   container.innerHTML = '';
   const chart = echarts.init(container, 'dark');
@@ -587,6 +658,8 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     });
   }
   const ma5 = calcMA(5), ma30 = calcMA(30);
+  const boll = computeBoll(candle, 20, 2);   // BOLL(20,2)
+  let bollOn = false;                        // 是否处于 BOLL 展示模式
   // 只保留 120 日窗口内的策略选中标记
   const startDate = dates.length ? dates[0] : null;
   const winMarks = startDate ? marks.filter(m => m.date >= startDate) : marks;
@@ -657,10 +730,46 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     const arrow = prev == null ? '' : (v > prev ? ' ↑' : (v < prev ? ' ↓' : ''));
     return v.toFixed(2) + arrow;
   };
+  // 最近一个交易日的 BOLL 上/中/下轨数值（仅在 BOLL 模式追加到 MA30 之后）
+  const bollLast = (arr) => {
+    for (let i = arr.length - 1; i >= 0; i--) { if (arr[i] != null) return arr[i]; }
+    return null;
+  };
+  const bollTitleText = () => {
+    if (!bollOn) return '';
+    const f = (v) => (v == null ? '—' : Number(v).toFixed(2));
+    return '　　{bup|BOLL上轨: ' + f(bollLast(boll.upper)) + '}' +
+           '　　{bmid|BOLL中轨: ' + f(bollLast(boll.mid)) + '}' +
+           '　　{blow|BOLL下轨: ' + f(bollLast(boll.lower)) + '}';
+  };
   const titleText = () => basicTxt +
                           '　　{ma5|MA5: ' + maValText(ma5) + '}　　{ma30|MA30: ' + maValText(ma30) + '}' +
+                          bollTitleText() +
                           (rangeStat ? '　　{' + (rangeStat.up ? 'up' : 'down') + '|区间' +
                             (rangeStat.up ? '涨幅 ' : '跌幅 ') + rangeStat.pct.toFixed(2) + '%}' : '');
+
+  // 压力/支撑线初始数据（BOLL 模式切换时用于恢复）
+  const markLineData = (function () {
+    const dbRes = (srLevels && Array.isArray(srLevels.resistance)) ? srLevels.resistance : [];
+    const dbSup = (srLevels && Array.isArray(srLevels.support)) ? srLevels.support : [];
+    // 初始不自动生成压力/支撑线：只展示已保存的或用户手动新增的线
+    // 去重：同一价位只保留一条，避免多条线重叠导致右键删除看似“无响应”
+    const uniqLevels = arr => arr.filter((v, i) => arr.findIndex(w => Math.abs(w - v) < 0.005) === i);
+    const data = [];
+    uniqLevels(dbRes).forEach(y => data.push({
+      yAxis: y, symbol: 'none', silent: true,
+      lineStyle: { color: '#e11d48', type: 'solid', width: 1.6 },
+      label: { formatter: '压力 ' + y.toFixed(2), color: '#e11d48', fontSize: 9,
+               position: 'insideEndTop' }
+    }));
+    uniqLevels(dbSup).forEach(y => data.push({
+      yAxis: y, symbol: 'none', silent: true,
+      lineStyle: { color: '#2f81f7', type: 'solid', width: 1.6 },
+      label: { formatter: '支撑 ' + y.toFixed(2), color: '#2f81f7', fontSize: 9,
+               position: 'insideEndBottom' }
+    }));
+    return data;
+  })();
 
   chart.setOption({
     animation: false,
@@ -669,6 +778,9 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
              textStyle: { fontSize: 12, color: '#9aa4b2',
                           rich: { ma5: { color: '#ffffff', fontSize: 12 },
                                   ma30: { color: '#f5c542', fontSize: 12 },
+                                  bup: { color: '#e11d48', fontSize: 12 },
+                                  bmid: { color: '#f5a623', fontSize: 12 },
+                                  blow: { color: '#2f81f7', fontSize: 12 },
                                   up: { color: '#d93025', fontSize: 12 },
                                   down: { color: '#0f9d58', fontSize: 12 } } } },
     grid: [
@@ -716,7 +828,7 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
         itemStyle: { color: '#d93025', color0: '#0f9d58',
                      borderColor: '#d93025', borderColor0: '#0f9d58' },
         markPoint: {
-          symbol: 'triangle', symbolSize: 12, symbolRotate: 180, symbolOffset: [0, -34],
+          symbol: 'triangle', symbolSize: [8, 20], symbolRotate: 180, symbolOffset: [0, -54],
           itemStyle: { color: '#f5a623' },
           label: { show: true, position: 'top', color: '#f5a623', fontSize: 9, formatter: '{b}' },
           silent: true,
@@ -725,30 +837,7 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
             return (i >= 0 && candle[i]) ? { coord: [m.date, candle[i][3]], name: m.strategy } : null;
           }).filter(Boolean).concat(extremeMarks)
         },
-        markLine: (function() {
-          // 优先使用数据库保存的压力/支撑位，两者均为空才回退计算
-          const dbRes = (srLevels && Array.isArray(srLevels.resistance)) ? srLevels.resistance : [];
-          const dbSup = (srLevels && Array.isArray(srLevels.support)) ? srLevels.support : [];
-          // 初始不自动生成压力/支撑线：只展示已保存的或用户手动新增的线
-          // 去重：同一价位只保留一条，避免多条线重叠导致右键删除看似“无响应”
-          const uniqLevels = arr => arr.filter((v, i) => arr.findIndex(w => Math.abs(w - v) < 0.005) === i);
-          const resistance = uniqLevels(dbRes);
-          const support = uniqLevels(dbSup);
-          const data = [];
-          resistance.forEach(y => data.push({
-            yAxis: y, symbol: 'none', silent: true,
-            lineStyle: { color: '#e11d48', type: 'solid', width: 1.6 },
-            label: { formatter: '压力 ' + y.toFixed(2), color: '#e11d48', fontSize: 9,
-                     position: 'insideEndTop' }
-          }));
-          support.forEach(y => data.push({
-            yAxis: y, symbol: 'none', silent: true,
-            lineStyle: { color: '#2f81f7', type: 'solid', width: 1.6 },
-            label: { formatter: '支撑 ' + y.toFixed(2), color: '#2f81f7', fontSize: 9,
-                     position: 'insideEndBottom' }
-          }));
-          return { symbol: ['none', 'none'], data: data };
-        })()
+        markLine: { symbol: ['none', 'none'], data: markLineData }
       },
       { name: 'MA5', type: 'line', data: ma5, xAxisIndex: 0, yAxisIndex: 0,
         showSymbol: false, smooth: true, z: 3,
@@ -774,13 +863,78 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     maIdx = ma5.length - 1;
     chart.setOption({ title: { text: titleText() } });
   });
-  setupDraggableMarkLines(chart, 0, initTrends);
+  setupDraggableMarkLines(chart, 0, initTrends, {
+    ma5: ma5, ma30: ma30, markLineData: markLineData, boll: boll,
+    onToggle: function (on) {
+      bollOn = on;
+      chart.setOption({ title: { text: titleText() } });
+    }
+  });
   // 窗口缩放时重绘，并重建压力/支撑抓取带与趋势线手柄
   const resizeHandler = () => {
     chart.resize();
     if (chart.__srRebuild) chart.__srRebuild();
   };
   window.addEventListener('resize', resizeHandler);
+  chart.__rows = rows;   // 供点击K线时读取该日 OHLC（买卖记录浮层使用）
+
+  // 买卖标记：买入日 K 线上方显示 B，卖出日显示 S
+  chart.__setTradeMarks = function (records) {
+    var opt = chart.getOption();
+    var mp = (opt.series && opt.series[0] && opt.series[0].markPoint) || {};
+    var base = (mp.data || []).filter(function (d) {
+      return !(d && d.id && String(d.id).indexOf('trade-') === 0);
+    });
+    var idxByDate = {};
+    rows.forEach(function (r, i) { idxByDate[r.date] = i; });
+    var seen = {}, seenLine = {}, add = [], lineData = [];
+    (records || []).forEach(function (t) {
+      var raw = String(t.trade_date || '');
+      var key = raw.length === 8 ? raw.slice(0, 4) + '-' + raw.slice(4, 6) + '-' + raw.slice(6, 8) : raw;
+      var idx = idxByDate[key];
+      if (idx === undefined) return;
+      var isBuy = t.trade_type === '买入';
+      var markKey = key + (isBuy ? 'B' : 'S');
+      if (!seen[markKey]) {
+        seen[markKey] = true;
+        add.push({
+          id: 'trade-' + markKey,
+          coord: [key, rows[idx].ohlc[3]],   // 当日最高价
+          symbol: 'circle',
+          symbolSize: 17,
+          symbolOffset: [0, -16],
+          // 不显示圆形底色，只保留 B/S 文字（红色虚线由 trade-lines 系列绘制）
+          itemStyle: { color: 'transparent', borderColor: 'transparent', borderWidth: 0 },
+          label: { show: true, formatter: isBuy ? 'B' : 'S',
+                   color: '#ffffff',
+                   fontSize: 11, fontWeight: 'bold' }
+        });
+      }
+      // 每个交易日只画一条红色虚线连接到 B/S 标记
+      if (!seenLine[key]) {
+        seenLine[key] = true;
+        lineData.push([idx, rows[idx].ohlc[3]]);
+      }
+    });
+    chart.setOption({
+      series: [
+        { markPoint: { data: base.concat(add) } },
+        {
+          id: 'trade-lines', name: '买卖连线', type: 'custom',
+          z: 3, silent: true, xAxisIndex: 0, yAxisIndex: 0,
+          data: lineData,
+          renderItem: function (params, api) {
+            var p = api.coord([api.value(0), api.value(1)]);
+            return {
+              type: 'line',
+              shape: { x1: p[0], y1: p[1] - 1, x2: p[0], y2: p[1] - 9 },
+              style: { stroke: '#e05252', lineWidth: 1, lineDash: [3, 3], fill: 'none' }
+            };
+          }
+        }
+      ]
+    });
+  };
   container._echart = chart;
   container._resizeHandler = resizeHandler;
 }
