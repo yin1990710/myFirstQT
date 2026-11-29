@@ -237,20 +237,26 @@ def etf_page():
 
 @app.route('/api/etf_data')
 def api_etf_data():
-    """返回 ETF 基础信息 + 最新交易日日线行情，支持按交易所/管理人/名称筛选。
+    """返回 ETF 基础信息 + 最新交易日日线行情，支持按交易所/分类/管理人/名称筛选。
 
     查询参数：
-      exchange：交易所筛选（SH / SZ / 空为全部）
-      manager ：管理人名称模糊搜索
-      keyword ：ETF 简称/跟踪指数名模糊搜索
+      exchange ：交易所筛选（SH / SZ / 空为全部）
+      category1：一级分类（etf_basic_t.category_level_1）
+      category2：二级分类（etf_basic_t.category_level_2）
+      manager  ：管理人名称模糊搜索
+      keyword  ：ETF 简称/跟踪指数名模糊搜索
     响应：
       {trade_date, count, etfs: [{ts_code, csname, index_name, mgr_name,
-                                  list_date, etf_type, close, pct_chg,
+                                  list_date, etf_type, category_level_1,
+                                  category_level_2, close, pct_chg,
                                   vol, amount, pre_close, change}]}
+      列表按最新交易日成交量（vol）从高到低排序。
     """
     exchange = (request.args.get('exchange') or '').strip().upper()
     keyword = (request.args.get('keyword') or '').strip()
     manager = (request.args.get('manager') or '').strip()
+    category1 = (request.args.get('category1') or '').strip()
+    category2 = (request.args.get('category2') or '').strip()
 
     conn = get_mysql_connection()
     if not conn:
@@ -268,6 +274,7 @@ def api_etf_data():
             sql = """
                 SELECT b.ts_code, b.csname, b.cname, b.index_code, b.index_name,
                        b.list_date, b.exchange, b.mgr_name, b.mgt_fee, b.etf_type,
+                       b.category_level_1, b.category_level_2,
                        d.pre_close, d.open, d.high, d.low, d.close,
                        d.`change`, d.pct_chg, d.vol, d.amount
                 FROM etf_basic_t b
@@ -279,6 +286,12 @@ def api_etf_data():
             if exchange:
                 sql += " AND b.exchange = %s"
                 params.append(exchange)
+            if category1:
+                sql += " AND b.category_level_1 = %s"
+                params.append(category1)
+            if category2:
+                sql += " AND b.category_level_2 = %s"
+                params.append(category2)
             if keyword:
                 sql += " AND (b.csname LIKE %s OR b.cname LIKE %s OR b.index_name LIKE %s)"
                 kw = f'%{keyword}%'
@@ -286,7 +299,7 @@ def api_etf_data():
             if manager:
                 sql += " AND b.mgr_name LIKE %s"
                 params.append(f'%{manager}%')
-            sql += " ORDER BY (d.amount IS NULL) ASC, d.amount DESC LIMIT 500"
+            sql += " ORDER BY (d.vol IS NULL) ASC, d.vol DESC"
             cur.execute(sql, params)
             rows = cur.fetchall() or []
             # amount/vol 字段 DECIMAL → float
@@ -300,6 +313,77 @@ def api_etf_data():
         return jsonify({'error': str(e)}), 500
     finally:
         close_connection(conn)
+
+
+@app.route('/api/etf_categories')
+def api_etf_categories():
+    """返回 ETF 一级/二级分类及数量，供 ETF 专区筛选框使用。
+
+    响应：{levels: [{name, count, children: [{name, count}]}]}，按数量降序。
+    """
+    rows = query_db("""
+        SELECT category_level_1 AS l1, category_level_2 AS l2, COUNT(*) AS cnt
+        FROM etf_basic_t
+        WHERE category_level_1 IS NOT NULL AND category_level_1 != ''
+        GROUP BY category_level_1, category_level_2
+        ORDER BY l1, cnt DESC
+    """)
+    if rows is None:
+        return jsonify({'error': '数据库连接失败'}), 503
+    levels = {}
+    for r in rows:
+        l1 = r['l1']
+        item = levels.setdefault(l1, {'name': l1, 'count': 0, 'children': []})
+        item['count'] += r['cnt']
+        if r.get('l2'):
+            item['children'].append({'name': r['l2'], 'count': r['cnt']})
+    data = sorted(levels.values(), key=lambda x: -x['count'])
+    return jsonify({'levels': data})
+
+
+@app.route('/api/etf_kline')
+def api_etf_kline():
+    """返回 ETF 最近 400 个交易日的日K数据（etf_daily_t），用于 ETF 专区 K 线浮层。"""
+    code = (request.args.get('code') or '').strip().upper()
+    if not code:
+        return jsonify({'error': '缺少 code 参数'}), 400
+    rows = query_db("""
+        SELECT trade_date, open, high, low, close, pre_close, pct_chg, vol, amount
+        FROM (
+            SELECT trade_date, open, high, low, close, pre_close, pct_chg, vol, amount
+            FROM etf_daily_t
+            WHERE ts_code = %s
+            ORDER BY trade_date DESC
+            LIMIT 400
+        ) t ORDER BY trade_date
+    """, (code,))
+    if rows is None:
+        return jsonify({'error': '数据库连接失败'}), 500
+    if not rows:
+        return jsonify({'error': f'未找到 {code} 的ETF行情数据'}), 404
+
+    name_rows = query_db("SELECT csname FROM etf_basic_t WHERE ts_code = %s", (code,))
+    etf_name = name_rows[0]['csname'] if name_rows else None
+
+    klines, vols, amounts = [], [], []
+    for r in rows:
+        klines.append({
+            'date': _fmt_date(r['trade_date']),
+            # ECharts 蜡烛图约定：[open, close, low, high]
+            'ohlc': [float(r['open']), float(r['close']), float(r['low']), float(r['high'])],
+            'pct_chg': float(r['pct_chg']) if r['pct_chg'] is not None else None,
+        })
+        vols.append(float(r['vol']) if r['vol'] is not None else None)
+        amounts.append(float(r['amount']) if r['amount'] is not None else None)
+    return jsonify({
+        'ts_code': code,
+        'stock_name': etf_name,
+        'klines': klines,
+        'vols': vols,
+        'amounts': amounts,
+        'marks': [],
+        'basic': None,
+    })
 
 
 @app.route('/api/etf_managers')
@@ -2140,6 +2224,20 @@ def api_latest_trade_date():
     return jsonify({'latest_date': d})
 
 
+@app.route('/api/recent_trade_dates')
+def api_recent_trade_dates():
+    """返回最近 N 个交易日（降序，YYYYMMDD），默认 40，上限 250。"""
+    try:
+        days = min(max(int(request.args.get('days', 40)), 1), 250)
+    except (TypeError, ValueError):
+        days = 40
+    rows = query_db(
+        "SELECT DISTINCT trade_date FROM stock_daily_t "
+        "ORDER BY trade_date DESC LIMIT %s", (days,))
+    dates = [str(r['trade_date']) for r in rows] if rows else []
+    return jsonify({'dates': dates})
+
+
 @app.route('/api/strategies')
 def api_strategies():
     """返回所有策略名（strategy 逗号串拆分去重）。"""
@@ -2785,18 +2883,27 @@ def _normalize_sr_code(code):
 
 
 def _resolve_sr_ts_code(code):
-    """把 6 位代码补全为 stock_daily_t 实际使用的 ts_code（如 600000.SH）。"""
+    """把 6 位代码补全为 stock_daily_t 实际使用的 ts_code（如 600000.SH）。
+
+    个股行情表中查不到时回退到 etf_basic_t，保证 ETF 的压力/支撑/趋势线
+    同样可以按 ts_code 存取（stock_line_t 以 ts_code 为主键）。
+    """
     rows = query_db(
         "SELECT DISTINCT ts_code FROM stock_daily_t "
         "WHERE ts_code = %s OR ts_code LIKE %s LIMIT 3",
         (code, code + '.%'),
     )
-    if not rows:
-        return None
-    for r in rows:
-        if r['ts_code'] == code:
-            return code
-    return rows[0]['ts_code']
+    if rows:
+        for r in rows:
+            if r['ts_code'] == code:
+                return code
+        return rows[0]['ts_code']
+    etf_rows = query_db(
+        "SELECT ts_code FROM etf_basic_t "
+        "WHERE ts_code = %s OR ts_code LIKE %s LIMIT 1",
+        (code, code + '.%'),
+    )
+    return etf_rows[0]['ts_code'] if etf_rows else None
 
 
 def _parse_sr_levels(value):

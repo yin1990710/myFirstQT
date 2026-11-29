@@ -7,6 +7,7 @@
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ETF专区 - 力矩量化选股平台</title>
+<link rel="stylesheet" href="/static/kline_modal.css">
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -54,6 +55,7 @@
   table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   th, td { padding: 9px 8px; text-align: center; border-bottom: 1px solid #edf0f4; }
   th { background: #f0f5ff; color: #1a4480; font-weight: 600; white-space: nowrap; }
+  tbody tr { cursor: pointer; }
   tbody tr:hover { background: #f8fafd; }
   td.code { font-family: Menlo, Consolas, monospace; color: #1a4480; }
   td.name { text-align: left; padding-left: 14px; font-weight: 500; }
@@ -102,7 +104,7 @@
     <a href="/analyzer">智能分析</a>
     <a href="/stock-detail">个股详情</a>
     <a href="/etf" class="active">ETF专区</a>
-    <a href="/cron">数据同步与监控</a>
+    <a href="/cron">数据同步与任务监控</a>
     <a href="/about">关于力矩量化</a>
   </nav>
 </header>
@@ -114,6 +116,16 @@
   </div>
 
   <div class="filter-bar">
+    <label>一级分类
+      <select id="cat1Sel" onchange="onCat1Change()">
+        <option value="">全部</option>
+      </select>
+    </label>
+    <label>二级分类
+      <select id="cat2Sel" onchange="loadData()">
+        <option value="">全部</option>
+      </select>
+    </label>
     <label>交易所
       <select id="exchangeSel">
         <option value="">全部</option>
@@ -130,7 +142,7 @@
     </label>
     <button onclick="loadData()">查询</button>
     <button onclick="resetFilter()">重置</button>
-    <span class="hint">提示：按最新交易日成交额降序，最多展示 500 只</span>
+    <span class="hint">提示：按最新交易日成交量降序，点击列表行查看K线</span>
   </div>
 
   <div class="card">
@@ -143,6 +155,8 @@
           <th>跟踪指数</th>
           <th>管理人</th>
           <th>类型</th>
+          <th>一级分类</th>
+          <th>二级分类</th>
           <th>上市日期</th>
           <th>前收</th>
           <th>最新价</th>
@@ -160,6 +174,10 @@
   </div>
 </main>
 
+<script src="/static/echarts.min.js"></script>
+<script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
+<script src="/static/kline_chart.js"></script>
+<script src="/static/kline_modal.js"></script>
 <script>
 function fmt(n, dec) {
   if (n === null || n === undefined || n === '') return '<span class="null">--</span>';
@@ -200,15 +218,51 @@ function fmtAmount(n) {
 }
 
 const PAGE_SIZE = 12;        // 每页最多展示 12 只
+const DEFAULT_CAT1 = '指数类-宽基';   // 首页默认展示的分类
 let _allEtfs = [];          // 当前筛选条件下的全部 ETF 数据
 let _curPage = 1;           // 当前页码（从 1 开始）
+let _categories = [];       // 一级/二级分类：[{name, count, children:[{name,count}]}]
+
+// 填充一级分类下拉框，默认选中「指数类-宽基」
+function fillCat1() {
+  const sel = document.getElementById('cat1Sel');
+  sel.innerHTML = '<option value="">全部</option>' + _categories.map(c =>
+    `<option value="${attrEsc(c.name)}">${esc(c.name)}（${c.count}）</option>`).join('');
+  sel.value = DEFAULT_CAT1;
+  if (sel.value !== DEFAULT_CAT1) sel.value = '';   // 分类不存在时回退为全部
+  fillCat2();
+}
+
+// 按当前一级分类填充二级分类下拉框
+function fillCat2() {
+  const l1 = document.getElementById('cat1Sel').value;
+  const sel = document.getElementById('cat2Sel');
+  const item = _categories.find(c => c.name === l1);
+  const children = (item && item.children) || [];
+  sel.innerHTML = '<option value="">全部</option>' + children.map(c =>
+    `<option value="${attrEsc(c.name)}">${esc(c.name)}（${c.count}）</option>`).join('');
+  sel.disabled = !children.length;
+}
+
+function onCat1Change() {
+  fillCat2();
+  loadData();
+}
+
+function attrEsc(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
 
 function loadData() {
   const exchange = document.getElementById('exchangeSel').value;
   const keyword = document.getElementById('kwInput').value.trim();
   const manager = document.getElementById('mgrInput').value.trim();
+  const category1 = document.getElementById('cat1Sel').value;
+  const category2 = document.getElementById('cat2Sel').value;
   const params = new URLSearchParams();
   if (exchange) params.append('exchange', exchange);
+  if (category1) params.append('category1', category1);
+  if (category2) params.append('category2', category2);
   if (keyword) params.append('keyword', keyword);
   if (manager) params.append('manager', manager);
   const url = '/api/etf_data?' + params.toString();
@@ -250,17 +304,19 @@ function renderPage() {
   const end = Math.min(start + PAGE_SIZE, total);
   const pageData = _allEtfs.slice(start, end);
 
-  tbody.innerHTML = pageData.map(e => {
+  tbody.innerHTML = pageData.map((e, i) => {
     const ex = e.exchange || '';
     const tagCls = ex === 'SZ' ? 'tag sz' : 'tag';
     const close = e.close !== null && e.close !== undefined ? fmt(e.close, 3) : '<span class="null">--</span>';
-    return `<tr>
+    return `<tr data-idx="${start + i}" data-code="${attrEsc(e.ts_code)}">
       <td class="code">${esc(e.ts_code)}</td>
       <td class="name">${esc(e.csname || e.cname || '--')}</td>
       <td><span class="${tagCls}">${esc(ex || '--')}</span></td>
       <td>${esc(e.index_name || '--')}</td>
       <td>${esc(e.mgr_name || '--')}</td>
       <td>${esc(e.etf_type || '--')}</td>
+      <td>${esc(e.category_level_1 || '--')}</td>
+      <td>${esc(e.category_level_2 || '--')}</td>
       <td>${fmtDate(e.list_date)}</td>
       <td>${fmt(e.pre_close, 3)}</td>
       <td>${close}</td>
@@ -271,7 +327,7 @@ function renderPage() {
   }).join('');
 
   document.getElementById('footnote').textContent =
-    `共 ${total} 条 · 按成交额降序 · 数据更新时间 ${new Date().toLocaleString('zh-CN')}`;
+    `共 ${total} 条 · 按成交量降序 · 数据更新时间 ${new Date().toLocaleString('zh-CN')}`;
 
   renderPager(totalPages, start, end, total);
 }
@@ -330,8 +386,34 @@ function resetFilter() {
   document.getElementById('exchangeSel').value = '';
   document.getElementById('kwInput').value = '';
   document.getElementById('mgrInput').value = '';
+  document.getElementById('cat1Sel').value = DEFAULT_CAT1;
+  fillCat2();
   loadData();
 }
+
+// 点击列表行：打开该 ETF 的 K 线浮层（支持上一只/下一只切换当前筛选结果）
+function openEtfKline(idx) {
+  const e = _allEtfs[idx];
+  if (!e || !window.KlineModal) return;
+  KlineModal.open({
+    code: e.ts_code,
+    name: e.csname || e.cname || '',
+    stockActions: false,   // ETF 不展示股票专属操作
+    dataUrl: '/api/etf_kline?code=' + encodeURIComponent(e.ts_code),
+    nav: {
+      prevDisabled: idx <= 0,
+      nextDisabled: idx >= _allEtfs.length - 1,
+      onPrev: function () { openEtfKline(idx - 1); },
+      onNext: function () { openEtfKline(idx + 1); }
+    }
+  });
+}
+
+document.getElementById('etfBody').addEventListener('click', function (e) {
+  const tr = e.target.closest('tr[data-code]');
+  if (!tr) return;
+  openEtfKline(Number(tr.dataset.idx));
+});
 
 // 加载管理人下拉提示列表（按旗下 ETF 数量降序）
 fetch('/api/etf_managers').then(r => r.json()).then(d => {
@@ -347,7 +429,12 @@ document.getElementById('mgrInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') loadData();
 });
 
-loadData();
+// 先加载一级/二级分类，默认选中「指数类-宽基」后再查询列表
+fetch('/api/etf_categories').then(r => r.json()).then(d => {
+  _categories = d.levels || [];
+  fillCat1();
+  loadData();
+}).catch(() => loadData());
 </script>
 
 </body>

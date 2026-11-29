@@ -147,7 +147,7 @@
     <a href="/analyzer">智能分析</a>
     <a href="/stock-detail">个股详情</a>
     <a href="/etf">ETF专区</a>
-    <a href="/cron">数据同步与监控</a>
+    <a href="/cron">数据同步与任务监控</a>
     <a href="/about">关于力矩量化</a>
   </nav>
 </header>
@@ -209,7 +209,7 @@ const COLS = [
   {key:'heat_score',      label:'综合热度分',   cls:'',       sortable:true, fmt:'fix1', default:true},
 ];
 
-const PAGE_SIZE = 12;     // 每页最多 12 条
+const PAGE_SIZE = 10;     // 每页最多 10 条
 let _sort = 'heat_score', _order = 'desc';
 let _allRows = [];       // 当前条件下后端返回的全量数据
 let _allBoards = [];      // 当日全部板块名（联想数据源，仅无筛选时刷新）

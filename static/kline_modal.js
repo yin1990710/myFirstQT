@@ -1,10 +1,11 @@
 /* 统一 K 线浮层组件（以策略回测与分析-策略选股结果页为基准）
    依赖：echarts、/static/kline_chart.js（KlineChart.render）
    用法：
-     KlineModal.open({ code, name, nav: { prevDisabled, nextDisabled, onPrev, onNext } });
+     KlineModal.open({ code, name, nav: { prevDisabled, nextDisabled, onPrev, onNext }, dataUrl });
      KlineModal.close();
      KlineModal.currentCode();
-   nav 由页面按自身列表顺序计算；点上一只/下一只时回调页面重新 open。 */
+   nav 由页面按自身列表顺序计算；点上一只/下一只时回调页面重新 open。
+   dataUrl：自定义 K 线数据接口（默认 /api/kline?code=xxx），ETF 场景传 /api/etf_kline?code=xxx。 */
 (function () {
   'use strict';
 
@@ -34,7 +35,7 @@
     '</div>';
 
   var modal = null, body = null, titleEl = null, prevBtn = null, nextBtn = null, fsBtn = null;
-  var state = { code: null, name: '', date: '', nav: null, srLoaded: false };
+  var state = { code: null, name: '', date: '', nav: null, srLoaded: false, dataUrl: '', stockActions: true };
   var bound = false;
 
   function q(sel) { return modal ? modal.querySelector(sel) : null; }
@@ -118,6 +119,7 @@
     state.date = '';
     state.nav = null;
     state.srLoaded = false;
+    state.dataUrl = '';
   }
 
   // ---- 叠加指数 MA5 ----
@@ -171,7 +173,8 @@
 
   async function load(code, name) {
     try {
-      var d = await fetch('/api/kline?code=' + encodeURIComponent(code)).then(function (r) { return r.json(); });
+      var url = state.dataUrl || ('/api/kline?code=' + encodeURIComponent(code));
+      var d = await fetch(url).then(function (r) { return r.json(); });
       if (state.code !== code) return;
       if (d.error) {
         body.innerHTML = '<div class="kline-loading">' + d.error + '</div>';
@@ -203,6 +206,18 @@
     }
   }
 
+  // 非个股（如 ETF）场景隐藏股票专属操作：+我的股票池 / +监控 / 压力支撑趋势线
+  function setStockActions(on) {
+    if (!modal) return;
+    ['addToPoolBtn', 'monitorAlertBtn'].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.style.display = on ? '' : 'none';
+    });
+    modal.querySelectorAll('[data-sr-add], [data-trend-add]').forEach(function (b) {
+      b.style.display = on ? '' : 'none';
+    });
+  }
+
   async function open(opts) {
     ensureDom();
     var code = (opts && opts.code) || '';
@@ -220,6 +235,9 @@
     state.code = code;
     state.name = name;
     state.date = '';
+    state.dataUrl = (opts && opts.dataUrl) || '';
+    state.stockActions = !(opts && opts.stockActions === false);
+    setStockActions(state.stockActions);
     if (window.AddToPool) AddToPool.reset();
     applyNav(opts.nav);
     markIndexButtons();

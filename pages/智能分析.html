@@ -36,11 +36,21 @@
                 border-radius: 6px; font-size: 14px; background: #fff; }
   .bar select:focus { outline: none; border-color: #1a73e8; }
   .bar button { padding: 8px 18px; border: none; border-radius: 6px; background: #1a73e8;
-                color: #fff; font-size: 14px; cursor: pointer; }
+                color: #fff; font-size: 14px; cursor: pointer;
+                flex: 0 0 auto; white-space: nowrap; }
   .bar button:hover { background: #1558b0; }
   .bar button:disabled { background: #bbb; cursor: not-allowed; }
-  .upload-group { display: inline-flex; align-items: center; gap: 10px; }
-  #msg { font-size: 13px; color: #d93025; }
+  /* 第一行工具栏：四段等宽平行布局，各占整行 1/4 宽度 */
+  #mainBar { flex-wrap: nowrap; gap: 16px; overflow-x: auto; }
+  /* 每段至少容纳自身内容，空间不足时整行横向滚动，避免控件相互压盖 */
+  #mainBar .seg { flex: 1 1 0; display: flex; align-items: center; gap: 8px; }
+  #mainBar .seg > label { flex: 0 0 auto; }
+  #mainBar .seg select,
+  #mainBar .seg input[type="text"] { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }
+  #mainBar .seg input[type="file"] { flex: 0 1 auto; width: 190px; min-width: 96px; max-width: 190px; }
+  #mainBar #btnManage { flex: 1 1 auto; }
+  #msg { font-size: 13px; color: #d93025; padding: 0 4px 8px; }
+  #msg:empty { display: none; }
   #msg.ok { color: #0f9d58; }
   #msg a.cand { color: #1a73e8; cursor: pointer; text-decoration: underline; margin: 0 2px; }
   .hint { font-size: 12px; color: #888; }
@@ -87,35 +97,37 @@
     <a href="/analyzer" class="active">智能分析</a>
     <a href="/stock-detail">个股详情</a>
     <a href="/etf">ETF专区</a>
-    <a href="/cron">数据同步与监控</a>
+    <a href="/cron">数据同步与任务监控</a>
     <a href="/about">关于力矩量化</a>
   </nav>
 </header>
 
 <h1>🤖 个股智能分析</h1>
 
-<div class="bar">
-  <label>股票代码 / 名称</label>
-  <input type="text" id="code" placeholder="如 300750 / sz300750 / 宁德时代" autocomplete="off">
-  <button id="btnAnalyze">智能分析</button>
-  <span id="msg"></span>
-  <span class="upload-group">
+<div class="bar" id="mainBar">
+  <div class="seg">
+    <label>已保存报告</label>
+    <select id="savedReports" title="选择历史分析报告，直接在下方查看">
+      <option value="">加载中…</option>
+    </select>
+  </div>
+  <div class="seg">
+    <label>股票代码 / 名称</label>
+    <input type="text" id="code" placeholder="如 300750 / sz300750 / 宁德时代" autocomplete="off">
+    <button id="btnAnalyze">智能分析</button>
+  </div>
+  <div class="seg">
     <label>上传股票截图</label>
     <input type="file" id="imgFile" accept="image/*,.png,.jpg,.jpeg,.webp,.bmp">
     <button id="btnOcr">识别图片中的股票</button>
     <button id="btnBatch" style="display:none">批量生成报告</button>
-  </span>
-  <button id="btnManage" type="button" style="margin-left:auto">管理报告</button>
+  </div>
+  <div class="seg">
+    <button id="btnManage" type="button">管理报告</button>
+  </div>
 </div>
-<div class="hint" style="padding:0 4px 12px">报告基于最新行情与本地日K生成，约需 10~30 秒，请勿重复点击；截图支持 K 线 / 分时 / 列表（含股票名称或代码），识别后可勾选批量生成报告。</div>
-
-<div class="bar">
-  <label>已保存报告</label>
-  <select id="savedReports">
-    <option value="">加载中…</option>
-  </select>
-  <span class="hint">选择历史分析报告，直接在下方查看</span>
-</div>
+<div id="msg"></div>
+<div class="hint" style="padding:0 4px 12px">报告基于最新行情与本地日K生成，约需 10~30 秒，请勿重复点击；截图支持 K 线 / 分时 / 列表（含股票名称或代码），识别后可勾选批量生成报告。已保存报告：选择历史分析报告，可直接在下方查看。</div>
 
 <div class="bar" id="managePanel" style="display:none">
   <div style="width:100%;max-height:360px;overflow:auto;border:1px solid #dbe3f0;border-radius:8px;padding:8px;background:#fff">
