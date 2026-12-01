@@ -69,6 +69,8 @@
 .kt-step button:disabled { opacity: .35; cursor: default; }
 .kt-step button:disabled:hover { background: #2a3340; }
 .kt-unit { color: #9aa4b2; }
+.kt-hold { color: #f5a623; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kt-hold-tip { color: #7f8896; font-size: 11px; }
 #ktPrice { width: 88px; }
 .kt-range { color: #7f8896; font-size: 11px; }
 .kt-actions { margin-top: 8px; }

@@ -24,6 +24,7 @@
     '        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="zzqz" title="叠加中证全指 MA5">中证全指MA5</button>' +
     '        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="cyb" title="叠加创业板指数 MA5">创业板MA5</button>' +
     '        <button class="kline-modal-sr kline-idx-btn" type="button" data-boll-toggle="1" title="布林线（20,2），开启后隐藏均线与压力/支撑/趋势线">BOLL</button>' +
+    '        <button class="kline-modal-sr kline-idx-btn active" type="button" data-strategy-toggle="1" title="显示/隐藏策略命中标识">策略命中</button>' +
     '        <button class="kline-modal-sr" type="button" id="addToPoolBtn" title="加入我的股票池">+我的股票池</button>' +
     '        <button class="kline-modal-sr" type="button" id="monitorAlertBtn" title="设置监控预警">+监控</button>' +
     '        <button class="kline-modal-sr" type="button" data-sr-add="res" title="新增压力线">+ 压力</button>' +
@@ -255,6 +256,10 @@
     markIndexButtons();
     var bollBtnEl = q('[data-boll-toggle]');
     if (bollBtnEl) bollBtnEl.classList.remove('active');   // 新图表默认不显示BOLL
+    var stgBtnEl = q('[data-strategy-toggle]');
+    // 新图表按全局开关状态初始化【策略命中】按钮（默认为显示）
+    if (stgBtnEl) stgBtnEl.classList.toggle('active',
+      !!(window.KlineChart && KlineChart.isStrategyOn && KlineChart.isStrategyOn()));
     await load(code, name);
   }
 
@@ -274,6 +279,9 @@
       '<button type="button" id="ktNextDay" title="后一交易日">+</button></div></div>' +
       '<div class="kt-row"><label>操作</label>' +
       '<select id="ktType"><option value="买入">买入</option><option value="卖出">卖出</option></select></div>' +
+      '<div class="kt-row" id="ktHoldRow" style="display:none"><label>持有</label>' +
+      '<span class="kt-hold" id="ktHold">0 股</span>' +
+      '<span class="kt-hold-tip">截至所选交易日</span></div>' +
       '<div class="kt-row"><label>数量</label>' +
       '<div class="kt-step"><button type="button" data-step="-1">-</button>' +
       '<input id="ktQty" type="number" min="100" step="100" value="100">' +
@@ -290,6 +298,7 @@
     wrap.querySelector('#ktConfirm').addEventListener('click', submitTrade);
     wrap.querySelector('#ktPrevDay').addEventListener('click', function () { stepTradeDay(-1); });
     wrap.querySelector('#ktNextDay').addEventListener('click', function () { stepTradeDay(1); });
+    wrap.querySelector('#ktType').addEventListener('change', updateHoldRow);
     var stepBtns = wrap.querySelectorAll('[data-step]');
     for (var i = 0; i < stepBtns.length; i++) {
       stepBtns[i].addEventListener('click', function () {
@@ -361,6 +370,35 @@
       .catch(function () {});
   }
 
+  // 截至某交易日的持有股数（买入累计 - 卖出累计，含当日）
+  function holdingsAt(ctx, date) {
+    var d = String(date || '').replace(/-/g, '');
+    var n = 0;
+    (ctx.allTrades || []).forEach(function (t) {
+      var td = String(t.trade_date || '').replace(/-/g, '');
+      if (td && td <= d) n += (t.trade_type === '买入' ? 1 : -1) * Number(t.volume || 0);
+    });
+    return Math.max(0, n);
+  }
+
+  // 卖出时展示持有数量，并限制数量输入上限
+  function updateHoldRow() {
+    if (!tradeCtx || !tradeCard) return;
+    var type = tradeCard.querySelector('#ktType').value;
+    var isSell = type === '卖出';
+    var row = tradeCard.querySelector('#ktHoldRow');
+    if (row) row.style.display = isSell ? 'flex' : 'none';
+    var hold = holdingsAt(tradeCtx, tradeCtx.date);
+    tradeCtx.holding = hold;
+    var holdEl = tradeCard.querySelector('#ktHold');
+    if (holdEl) holdEl.textContent = hold + ' 股';
+    var qtyEl = tradeCard.querySelector('#ktQty');
+    if (qtyEl) {
+      if (isSell && hold > 0) qtyEl.max = hold;
+      else qtyEl.removeAttribute('max');
+    }
+  }
+
   // 在卡片内前后切换交易日：价格默认值与可填区间同步改为新交易日的收盘/最高/最低
   function stepTradeDay(delta) {
     if (!tradeCtx) return;
@@ -393,14 +431,25 @@
     msg.textContent = '';
     msg.className = 'kt-msg';
     loadTradeRecords();
+    updateHoldRow();
   }
 
   function openTradeCard(code, name, rows, index, ev) {
     var card = ensureTradeCard();
-    tradeCtx = { code: code, name: name || '', rows: rows || [], index: index };
+    tradeCtx = { code: code, name: name || '', rows: rows || [], index: index,
+                 allTrades: [], holding: 0 };
     card.querySelector('#ktTitle').textContent = (tradeCtx.name ? tradeCtx.name + ' ' : '') + code;
     card.querySelector('#ktQty').value = 100;
     card.querySelector('#ktType').value = '买入';
+    // 拉取该股票全部买卖记录，用于计算截至所选交易日的持有数量
+    fetch('/api/stock_trade?code=' + encodeURIComponent(code))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!tradeCtx || tradeCtx.code !== code) return;
+        tradeCtx.allTrades = d.rows || [];
+        updateHoldRow();
+      })
+      .catch(function () {});
     card.style.display = 'block';
     applyTradeDay(index);
     positionTradeCard(card, ev);
@@ -415,6 +464,12 @@
     var price = parseFloat(tradeCard.querySelector('#ktPrice').value);
     function err(t) { msg.textContent = t; }
     if (!qty || qty < 100 || qty % 100 !== 0) { err('数量必须为100股的正整数倍'); return; }
+    // 卖出不能超过截至该交易日的持有数量
+    if (type === '卖出') {
+      var hold = holdingsAt(ctx, ctx.date);
+      if (hold <= 0) { err('该交易日无持仓，无法卖出'); return; }
+      if (qty > hold) { err('卖出数量不能大于持有数量（当前持有 ' + hold + ' 股）'); return; }
+    }
     if (!isFinite(price) || price <= 0) { err('请输入有效价格'); return; }
     if (price < ctx.low - 1e-6 || price > ctx.high + 1e-6) {
       err('价格需在 ' + ctx.low.toFixed(2) + ' ~ ' + ctx.high.toFixed(2) + ' 之间');
@@ -507,6 +562,16 @@
         if (bc && bc.__setBoll) {
           bc.__setBoll(!bc.__bollOn);
           bollBtn.classList.toggle('active', !!bc.__bollOn);
+        }
+        return;
+      }
+      // 策略命中标识显隐：第一次点击显示，再次点击隐藏，依次切换
+      var stgBtn = e.target.closest('[data-strategy-toggle]');
+      if (stgBtn) {
+        var stc = body && body._echart;
+        if (stc && stc.__setStrategyMarks) {
+          stc.__setStrategyMarks(!stc.__strategyOn);
+          stgBtn.classList.toggle('active', !!stc.__strategyOn);
         }
         return;
       }

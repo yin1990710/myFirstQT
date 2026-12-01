@@ -1,6 +1,11 @@
 /* 统一 K 线渲染组件（与策略回测与分析-策略选股结果页保持一致）
    用法：KlineChart.render(container, klines, vols, amounts, marks, code, stockName, srLevels, basic) */
 (function () {
+// 策略命中全局开关：localStorage 记忆，所有 K 线图共用同一状态（默认显示）
+var STRATEGY_KEY = 'kline_strategy_on';
+function readStrategyOn() {
+  try { return localStorage.getItem(STRATEGY_KEY) !== '0'; } catch (e) { return true; }
+}
 function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeCtx) {
   if (!chart) return;
   var RES = '#e11d48', SUP = '#2f81f7', TREND = '#a855f7';
@@ -730,11 +735,18 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
   const ma5 = calcMA(5), ma30 = calcMA(30);
   const boll = computeBoll(candle, 20, 2);   // BOLL(20,2)
   let bollOn = false;                        // 是否处于 BOLL 展示模式
+  // 是否显示策略命中标识（顶部【策略命中】全局开关控制）
+  let strategyOn = readStrategyOn();
   // 只保留 120 日窗口内的策略选中标记
   const startDate = dates.length ? dates[0] : null;
   const winMarks = startDate ? marks.filter(m => m.date >= startDate) : marks;
   const markMap = {};
   winMarks.forEach(m => { markMap[m.date] = m.strategy; });
+  // 策略命中三角标记数据（供【策略命中】按钮显示/隐藏）
+  const strategyMarks = winMarks.map(function (m) {
+    var i = rows.findIndex(function (r) { return r.date === m.date; });
+    return (i >= 0 && candle[i]) ? { coord: [m.date, candle[i][3]], name: m.strategy } : null;
+  }).filter(Boolean);
   const amountBars = rows.map(k => {
     const up = k.ohlc[1] >= k.ohlc[0];
     return { value: k.amount, itemStyle: { color: up ? '#d93025' : '#0f9d58' } };
@@ -824,6 +836,10 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     return data;
   })();
 
+  // K线区高度：原 55% 高度 + 50px（分隔线累计下移 50px）；过矮容器保底留 8px 间距
+  const candleGridHeight = (h) => Math.max(100, Math.min(
+    Math.round(h * 0.55) + 50, Math.round(h * 0.72 - 36 - 8)));
+
   chart.setOption({
     animation: false,
     backgroundColor: '#000',
@@ -837,7 +853,10 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
                                   up: { color: '#d93025', fontSize: 12 },
                                   down: { color: '#0f9d58', fontSize: 12 } } } },
     grid: [
-      { left: 62, right: 24, top: 36, height: '55%' },
+      // K线区高度在 55% 基础上增加 50px，使K线区与成交量区之间的分隔线累计下移 50px
+      // （窗口过矮时保留至少 8px 间距，避免与成交量区重叠）
+      { left: 62, right: 24, top: 36,
+        height: candleGridHeight((container.clientHeight || 600)) },
       { left: 62, right: 24, top: '72%', height: '16%' }
     ],
     tooltip: {
@@ -853,10 +872,17 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
         const pctTxt = pct == null ? '—' : (pct > 0 ? '+' : '') + pct.toFixed(2) + '%';
         const amtYi = (k.amount == null) ? null : (k.amount / 100000);   // 千元 → 亿元
         const amtTxt = (amtYi == null) ? '—' : amtYi.toFixed(2) + ' 亿';
+        // 换手率 = 成交额 / 流通市值（两者统一换算为亿元再计算）
+        // 优先用当日流通市值（circ_mv 单位万元），缺失时回退到 basic 中的最新流通市值
+        const circYi = (k.circ_mv != null && isFinite(k.circ_mv)) ? (k.circ_mv / 10000)
+                     : ((basic && basic.circ_mv_yi != null) ? Number(basic.circ_mv_yi) : null);
+        const turnoverTxt = (amtYi != null && circYi != null && circYi > 0)
+                          ? (amtYi / circYi * 100).toFixed(2) + '%' : '—';
         let html = `<b>${date}</b><br/>开 ${o}　收 ${c}<br/>低 ${lo}　高 ${hi}`
                  + `<br/>涨跌 <span style="color:${pctColor}">${pctTxt}</span>`
-                 + `<br/>成交额 ${amtTxt}`;
-        if (markMap[date]) html += `<br/><span style="color:#f5a623">★ 策略选中: ${markMap[date]}</span>`;
+                 + `<br/>成交额 ${amtTxt}`
+                 + `<br/>换手率 ${turnoverTxt}`;
+        if (strategyOn && markMap[date]) html += `<br/><span style="color:#f5a623">★ 策略选中: ${markMap[date]}</span>`;
         return html;
       }
     },
@@ -885,10 +911,7 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
           itemStyle: { color: '#f5a623' },
           label: { show: true, position: 'top', color: '#f5a623', fontSize: 9, formatter: '{b}' },
           silent: true,
-          data: winMarks.map(function (m) {
-            var i = rows.findIndex(function (r) { return r.date === m.date; });
-            return (i >= 0 && candle[i]) ? { coord: [m.date, candle[i][3]], name: m.strategy } : null;
-          }).filter(Boolean)
+          data: strategyOn ? strategyMarks : []
         },
         markLine: { symbol: ['none', 'none'], data: markLineData }
       },
@@ -941,10 +964,41 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
   // 窗口缩放时重绘，并重建压力/支撑抓取带与趋势线手柄
   const resizeHandler = () => {
     chart.resize();
+    // 容器高度变化后按同样规则重算 K 线区高度（55% + 50px），保持分隔线下移量不变
+    const h = container.clientHeight;
+    if (h) chart.setOption({ grid: [{ height: candleGridHeight(h) }] });
     if (chart.__srRebuild) chart.__srRebuild();
   };
   window.addEventListener('resize', resizeHandler);
   chart.__rows = rows;   // 供点击K线时读取该日 OHLC（买卖记录浮层使用）
+
+  // 策略命中标识显隐（顶部【策略命中】全局开关；保留买卖 B/S 标记）
+  chart.__strategyOn = strategyOn;
+  chart.__setStrategyMarks = function (on, silent) {
+    strategyOn = chart.__strategyOn = !!on;
+    if (!silent) {
+      try { localStorage.setItem(STRATEGY_KEY, strategyOn ? '1' : '0'); } catch (e) {}
+    }
+    var opt = chart.getOption();
+    var mp = (opt.series && opt.series[0] && opt.series[0].markPoint) || {};
+    // 带 id 的是买卖标记（trade-*），无 id 的是策略命中标记
+    var others = (mp.data || []).filter(function (d) { return d && d.id; });
+    chart.setOption({ series: [{ markPoint: { data: others.concat(strategyOn ? strategyMarks : []) } }] });
+    if (!silent) {
+      window.dispatchEvent(new CustomEvent('kline-strategy-toggle', { detail: { on: strategyOn } }));
+    }
+  };
+  // 其他 K 线图切换全局开关时，同步本图；图表销毁后自动解绑
+  function onGlobalStrategyToggle(ev) {
+    if (chart.isDisposed && chart.isDisposed()) {
+      window.removeEventListener('kline-strategy-toggle', onGlobalStrategyToggle);
+      return;
+    }
+    if (ev && ev.detail && typeof ev.detail.on === 'boolean') {
+      chart.__setStrategyMarks(ev.detail.on, true);
+    }
+  }
+  window.addEventListener('kline-strategy-toggle', onGlobalStrategyToggle);
 
   // 买卖标记：买入日 K 线上方显示 B，卖出日显示 S
   chart.__setTradeMarks = function (records) {
@@ -1007,5 +1061,5 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
   container._resizeHandler = resizeHandler;
 }
 
-window.KlineChart = { render: renderInlineChart };
+window.KlineChart = { render: renderInlineChart, isStrategyOn: readStrategyOn };
 })();

@@ -1771,6 +1771,84 @@ def api_cron_tasks():
 
 
 
+# ---- 例行任务定时执行时间（macOS launchd: com.luckboy.dailystocktasks） ----
+DAILY_TASK_PLIST = os.path.expanduser('~/Library/LaunchAgents/com.luckboy.dailystocktasks.plist')
+
+
+def _load_daily_plist():
+    """读取 launchd 定时任务配置，返回 (plist 字典, StartCalendarInterval 列表)。"""
+    import plistlib
+    with open(DAILY_TASK_PLIST, 'rb') as f:
+        data = plistlib.load(f)
+    entries = data.get('StartCalendarInterval') or []
+    if isinstance(entries, dict):
+        entries = [entries]
+    return data, entries
+
+
+@app.route('/api/cron_schedule', methods=['GET', 'POST'])
+def api_cron_schedule():
+    """读取/修改例行任务的定时执行时间（只改小时与分钟，周一至周五保持不变）。
+
+    GET  返回当前生效的 hour / minute / weekdays；
+    POST {"hour": 9, "minute": 30} 写回 launchd plist 并重新加载，立即生效。
+    """
+    import plistlib
+    if not os.path.exists(DAILY_TASK_PLIST):
+        return jsonify({'error': '未找到定时任务配置：' + DAILY_TASK_PLIST}), 404
+    try:
+        data, entries = _load_daily_plist()
+    except Exception as e:
+        return jsonify({'error': '读取定时任务配置失败：%s' % e}), 500
+    if not entries:
+        return jsonify({'error': '定时任务配置缺少 StartCalendarInterval'}), 500
+
+    if request.method == 'GET':
+        e = entries[0]
+        return jsonify({
+            'ok': True,
+            'hour': int(e.get('Hour', 0)),
+            'minute': int(e.get('Minute', 0)),
+            'weekdays': [int(x.get('Weekday')) for x in entries if x.get('Weekday') is not None],
+            'label': data.get('Label') or 'com.luckboy.dailystocktasks',
+        })
+
+    payload = request.get_json(silent=True) or {}
+    try:
+        hour = int(payload.get('hour'))
+        minute = int(payload.get('minute'))
+    except (TypeError, ValueError):
+        return jsonify({'error': '小时和分钟必须为整数'}), 400
+    if not 0 <= hour <= 23:
+        return jsonify({'error': '小时需在 0-23 之间'}), 400
+    if not 0 <= minute <= 59:
+        return jsonify({'error': '分钟需在 0-59 之间'}), 400
+
+    for e in entries:
+        e['Hour'] = hour
+        e['Minute'] = minute
+    data['StartCalendarInterval'] = entries
+    try:
+        tmp = DAILY_TASK_PLIST + '.tmp'
+        with open(tmp, 'wb') as f:
+            plistlib.dump(data, f)
+        os.replace(tmp, DAILY_TASK_PLIST)
+    except Exception as e:
+        return jsonify({'error': '写入定时任务配置失败：%s' % e}), 500
+
+    # 重新加载 launchd 任务，让新时间立即生效（unload 失败可忽略：可能原本未加载）
+    reload_ok = True
+    try:
+        subprocess.run(['launchctl', 'unload', DAILY_TASK_PLIST],
+                       capture_output=True, timeout=10)
+        r = subprocess.run(['launchctl', 'load', DAILY_TASK_PLIST],
+                           capture_output=True, timeout=10)
+        reload_ok = (r.returncode == 0)
+    except Exception:
+        reload_ok = False
+    return jsonify({'ok': True, 'hour': hour, 'minute': minute, 'reload': reload_ok})
+
+
 @app.route('/api/cron_run', methods=['POST'])
 def api_cron_run():
     """手动触发单个任务脚本：后台执行，输出重定向到 manual_logs/。
@@ -2573,6 +2651,18 @@ def api_stock_trade():
                 conn.rollback()
                 return jsonify({'error': '可用余额不足'}), 400
 
+            # 卖出数量不能超过截至该交易日的持有数量
+            if trade_type == '卖出':
+                cur.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN trade_type='买入' THEN volume "
+                    "ELSE -volume END), 0) AS qty FROM user_stock_trade_t "
+                    "WHERE ts_code=%s AND trade_date<=%s", (code, trade_date))
+                hold = int((cur.fetchone() or {}).get('qty') or 0)
+                if hold < volume:
+                    conn.rollback()
+                    return jsonify({'error': '卖出数量不能大于持有数量（当前持有%d股）'
+                                    % max(hold, 0)}), 400
+
             cur.execute(
                 "INSERT INTO user_stock_trade_t "
                 "(ts_code, stock_name, trade_date, price, volume, trade_type) "
@@ -2672,6 +2762,120 @@ def api_simulated_trades():
 
     rows.sort(key=lambda x: (x['profit_pct'] is None, -(x['profit_pct'] or 0)))
     return jsonify({'rows': rows, 'total': len(rows)})
+
+
+@app.route('/api/account_profit_curve')
+def api_account_profit_curve():
+    """账户收益率曲线：逐交易日计算 (账户总资产 - 初始本金) / 初始本金 × 100%。
+
+    账户总资产 = 初始本金 + Σ(卖出金额 - 买入金额) + Σ(持仓股数 × 当日收盘价)
+    查询参数：start / end（YYYY-MM-DD，缺省为最近一年）
+    """
+    INITIAL = 1000000.0   # 初始本金
+
+    def norm_day(v):
+        s = str(v)[:10]
+        if '-' in s:
+            return datetime.strptime(s, '%Y-%m-%d').date()
+        return datetime.strptime(s, '%Y%m%d').date()
+
+    def parse_day(s):
+        try:
+            return datetime.strptime((s or '').strip(), '%Y-%m-%d').date()
+        except (TypeError, ValueError):
+            return None
+
+    latest = query_db("SELECT MAX(trade_date) AS d FROM stock_daily_t")
+    if latest is None:
+        return jsonify({'error': '数据库连接失败'}), 500
+    latest_raw = latest[0]['d'] if latest else None
+    if not latest_raw:
+        return jsonify({'dates': [], 'values': [], 'start': '', 'end': ''})
+    latest_d = norm_day(latest_raw)
+
+    end_d = parse_day(request.args.get('end')) or latest_d
+    if end_d > latest_d:
+        end_d = latest_d
+    start_d = parse_day(request.args.get('start')) or (end_d - timedelta(days=365))
+    if start_d > end_d:
+        return jsonify({'error': '起始日期不能晚于结束日期'}), 400
+    start_s, end_s = start_d.strftime('%Y%m%d'), end_d.strftime('%Y%m%d')
+
+    # 交易日序列：优先取平安银行的日线日期，缺失时退化为全市场去重日期
+    rows = query_db(
+        "SELECT trade_date FROM stock_daily_t WHERE ts_code=%s "
+        "AND trade_date BETWEEN %s AND %s ORDER BY trade_date",
+        ('000001.SZ', start_s, end_s))
+    if rows is None:
+        return jsonify({'error': '数据库连接失败'}), 500
+    if not rows:
+        rows = query_db(
+            "SELECT DISTINCT trade_date FROM stock_daily_t "
+            "WHERE trade_date BETWEEN %s AND %s ORDER BY trade_date",
+            (start_s, end_s)) or []
+    dates_s = [str(r['trade_date']).replace('-', '') for r in rows]
+
+    trades = query_db(
+        "SELECT ts_code, trade_date, price, volume, trade_type "
+        "FROM user_stock_trade_t ORDER BY trade_date, id")
+    if trades is None:
+        return jsonify({'error': '数据库连接失败'}), 500
+
+    # 每只股票在区间内的收盘价，以及区间开始前最近一个收盘价
+    codes = sorted({t['ts_code'] for t in trades})
+    price_map, base_price = {}, {}
+    for code in codes:
+        for table in ('stock_daily_t', 'etf_daily_t'):
+            rs = query_db(
+                "SELECT trade_date, close FROM %s WHERE ts_code=%%s "
+                "AND trade_date BETWEEN %%s AND %%s" % table,
+                (code, start_s, end_s))
+            if rs is None:
+                return jsonify({'error': '数据库连接失败'}), 500
+            if rs:
+                price_map[code] = {str(r['trade_date']).replace('-', ''): float(r['close'])
+                                   for r in rs if r['close'] is not None}
+                break
+        for table in ('stock_daily_t', 'etf_daily_t'):
+            rs = query_db(
+                "SELECT close FROM %s WHERE ts_code=%%s AND trade_date < %%s "
+                "ORDER BY trade_date DESC LIMIT 1" % table,
+                (code, start_s))
+            if rs is None:
+                return jsonify({'error': '数据库连接失败'}), 500
+            if rs:
+                base_price[code] = float(rs[0]['close'])
+                break
+
+    tn = [(str(t['trade_date']).replace('-', ''), t['ts_code'], t['trade_type'],
+           int(t['volume'] or 0), float(t['price'] or 0)) for t in trades]
+    cash, qty, last = INITIAL, {}, dict(base_price)
+    ti = 0
+    out_dates, out_vals = [], []
+    for d in dates_s:
+        # 先结算截至当日（含）的所有交易
+        while ti < len(tn) and tn[ti][0] <= d:
+            _, code, typ, vol, px = tn[ti]
+            ti += 1
+            amt = px * vol
+            if typ == '买入':
+                cash -= amt
+                qty[code] = qty.get(code, 0) + vol
+            else:
+                cash += amt
+                qty[code] = qty.get(code, 0) - vol
+        # 更新当日收盘价（停牌沿用最近一次价格）
+        for code, m in price_map.items():
+            if d in m:
+                last[code] = m[d]
+        market_value = sum(q * last.get(c, 0.0) for c, q in qty.items() if q > 0)
+        equity = cash + market_value
+        out_dates.append('%s-%s-%s' % (d[:4], d[4:6], d[6:]))
+        out_vals.append(round((equity - INITIAL) / INITIAL * 100, 3))
+
+    return jsonify({'dates': out_dates, 'values': out_vals,
+                    'start': '%s-%s-%s' % (start_s[:4], start_s[4:6], start_s[6:]),
+                    'end': '%s-%s-%s' % (end_s[:4], end_s[4:6], end_s[6:])})
 
 
 @app.route('/api/strategies_meta')
@@ -3114,17 +3318,21 @@ def api_kline():
     if not code:
         return jsonify({'error': '缺少 code 参数'}), 400
 
-    # 最近 200 个交易日（子查询取日期后正序返回）
+    # 最近 200 个交易日（子查询取日期后正序返回）；关联每日流通市值用于悬浮卡片的换手率
     rows = query_db("""
-        SELECT trade_date, open, high, low, close, pre_close, pct_chg, vol, amount
+        SELECT t.trade_date, t.open, t.high, t.low, t.close, t.pre_close,
+               t.pct_chg, t.vol, t.amount, b.circ_mv
         FROM (
             SELECT trade_date, open, high, low, close, pre_close, pct_chg, vol, amount
             FROM stock_daily_t
             WHERE ts_code = %s
             ORDER BY trade_date DESC
             LIMIT %s
-        ) t ORDER BY trade_date
-    """, (code, KLINE_DAYS))
+        ) t
+        LEFT JOIN stock_daily_basic_info_t b
+               ON b.ts_code = %s AND b.trade_date = t.trade_date
+        ORDER BY t.trade_date
+    """, (code, KLINE_DAYS, code))
     if rows is None:
         return jsonify({'error': '数据库连接失败'}), 500
     if not rows:
@@ -3148,7 +3356,7 @@ def api_kline():
         stock_name = name_rows[0]['stock_name'] if name_rows else None
     # 最新总市值/TTM PE（stock_daily_basic_info_t，总市值单位为万元）
     basic_rows = query_db("""
-        SELECT trade_date, total_mv, pe_ttm
+        SELECT trade_date, total_mv, circ_mv, pe_ttm
         FROM stock_daily_basic_info_t
         WHERE ts_code = %s AND trade_date <= %s
         ORDER BY trade_date DESC
@@ -3160,6 +3368,7 @@ def api_kline():
         basic = {
             'trade_date': _fmt_date(b['trade_date']),
             'total_mv_yi': round(b['total_mv'] / 10000, 2) if b['total_mv'] is not None else None,
+            'circ_mv_yi': round(b['circ_mv'] / 10000, 2) if b['circ_mv'] is not None else None,
             'pe_ttm': b['pe_ttm'],
         }
     klines, vols, amounts = [], [], []
@@ -3169,6 +3378,7 @@ def api_kline():
             # ECharts 蜡烛图约定：[open, close, low, high]
             'ohlc': [r['open'], r['close'], r['low'], r['high']],
             'pct_chg': r['pct_chg'],
+            'circ_mv': r['circ_mv'],   # 当日流通市值（万元），用于换手率
         })
         vols.append(r['vol'])
         amounts.append(r['amount'])   # 千元（stock_daily_t.amount 单位为千元）
@@ -4318,16 +4528,20 @@ def api_kline_range():
     if not code:
         return jsonify({'error': '缺少 code 参数'}), 400
 
-    sql = """SELECT trade_date, open, high, low, close, vol, amount, pct_chg
-             FROM stock_daily_t WHERE ts_code = %s"""
+    sql = """SELECT d.trade_date, d.open, d.high, d.low, d.close, d.vol, d.amount, d.pct_chg,
+                    b.circ_mv
+             FROM stock_daily_t d
+             LEFT JOIN stock_daily_basic_info_t b
+                    ON b.ts_code = d.ts_code AND b.trade_date = d.trade_date
+             WHERE d.ts_code = %s"""
     params = [code]
     if start:
-        sql += " AND trade_date >= %s"
+        sql += " AND d.trade_date >= %s"
         params.append(start)
     if end:
-        sql += " AND trade_date <= %s"
+        sql += " AND d.trade_date <= %s"
         params.append(end)
-    sql += " ORDER BY trade_date"
+    sql += " ORDER BY d.trade_date"
     rows = query_db(sql, tuple(params))
     if rows is None:
         return jsonify({'error': '数据库连接失败'}), 500
@@ -4342,6 +4556,7 @@ def api_kline_range():
             'vol': r['vol'],
             'amount': r['amount'],
             'pct_chg': r['pct_chg'],
+            'circ_mv': r['circ_mv'],   # 当日流通市值（万元），用于换手率
         })
 
     # 查股票名称
@@ -4350,7 +4565,7 @@ def api_kline_range():
 
     # 最新总市值/TTM PE（stock_daily_basic_info_t，总市值单位为万元）
     basic_rows = query_db("""
-        SELECT trade_date, total_mv, pe_ttm
+        SELECT trade_date, total_mv, circ_mv, pe_ttm
         FROM stock_daily_basic_info_t
         WHERE ts_code = %s
         ORDER BY trade_date DESC LIMIT 1
@@ -4361,6 +4576,7 @@ def api_kline_range():
         basic = {
             'trade_date': _fmt_date(b['trade_date']),
             'total_mv_yi': round(b['total_mv'] / 10000, 2) if b['total_mv'] is not None else None,
+            'circ_mv_yi': round(b['circ_mv'] / 10000, 2) if b['circ_mv'] is not None else None,
             'pe_ttm': b['pe_ttm'],
         }
 
@@ -4379,6 +4595,7 @@ MONITOR_RULE_TYPES = {
     'break_support': '放量跌破支撑位预警',
     'pct_change': '涨跌幅异动预警',
     'price_break': '放量突破固定价格预警',
+    'shrink_to_support': '股价缩量到达支撑位预警',
 }
 
 _MONITOR_CODE_RE = re.compile(r'^\d{6}(\.(SH|SZ|BJ))?$', re.IGNORECASE)
@@ -4413,6 +4630,13 @@ def _monitor_build_rule(rule_type, raw_params):
         up = _monitor_pos_number(raw_params, 'up', '上涨幅度')
         down = _monitor_pos_number(raw_params, 'down', '下跌幅度')
         return {'up': up, 'down': down}, f'涨跌幅异动：涨超{up:g}%或跌超{down:g}%'
+    if rule_type == 'shrink_to_support':
+        n = _monitor_pos_number(raw_params, 'n', '成交量统计天数', integer=True)
+        m = _monitor_pos_number(raw_params, 'm', '成交量缩小倍数')
+        pct = _monitor_pos_number(raw_params, 'pct', '支撑位距离')
+        content = (f'缩量到达支撑位：收盘价高于支撑位不超过{pct:g}% '
+                   f'且成交量<前{n}日均量的{m:g}倍')
+        return {'n': n, 'm': m, 'pct': pct}, content
     price = _monitor_pos_number(raw_params, 'price', '触发价格')
     pct = _monitor_pos_number(raw_params, 'pct', '涨幅条件')
     return {'price': price, 'pct': pct}, f'放量突破固定价格：价格超{price:g}且涨幅超{pct:g}%'

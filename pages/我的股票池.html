@@ -43,8 +43,21 @@
   .bal-chip { background: #fdecec; border: 1px solid #f5c2c2; color: #d93025; border-radius: 6px;
               padding: 4px 10px; font-size: 13px; font-weight: 600; }
   .bal-chip.bal-float { background: #fdecec; border-color: #f5c2c2; color: #d93025; }
+  .bal-chip.bal-profit.neg { background: #eaf7ee; border-color: #c3e6cd; color: #0f9d58; }
   #tradeArea tr.trade-row { cursor: pointer; }
   #tradeArea tr.trade-row:hover { background: #eef4ff; }
+  .trade-section-title { margin: 14px 0 8px; font-size: 14px; font-weight: 600; color: #333; }
+  .trade-section-title:first-child { margin-top: 0; }
+  /* 账户收益率曲线 */
+  .curve-box { background: #fff; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.08);
+               padding: 12px 16px 6px; margin-bottom: 4px; }
+  .curve-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+  .curve-head .curve-title { font-size: 15px; font-weight: 600; color: #222; }
+  .curve-head label { font-size: 13px; color: #555; }
+  .curve-head input { padding: 5px 7px; border: 1px solid #ccc; border-radius: 6px; font-size: 13px; }
+  .curve-head button { padding: 6px 14px; border: none; border-radius: 6px; background: #1a73e8;
+                       color: #fff; font-size: 13px; cursor: pointer; }
+  .curve-head button.reset { background: #888; }
   .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; background: #fff;
          padding: 12px 16px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.08); margin-bottom: 14px; }
   .bar label { font-size: 13px; color: #555; }
@@ -106,6 +119,22 @@
   .sss-tooltip::after { content: ''; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
     border: 5px solid transparent; border-top-color: #1f2430; }
   .sss-cell:hover .sss-tooltip { display: block; }
+  /* 移除确认弹框（与股票监控-监控规则删除弹框样式一致） */
+  .confirm-mask { position: fixed; inset: 0; z-index: 4000; display: none;
+                  align-items: center; justify-content: center; background: rgba(0,0,0,.45); }
+  .confirm-mask.show { display: flex; }
+  .confirm-card { width: min(380px, calc(100vw - 40px)); background: #fff; border-radius: 10px;
+                  box-shadow: 0 12px 40px rgba(0,0,0,.25); padding: 20px 22px 16px;
+                  animation: confirmPop .16s ease-out; }
+  @keyframes confirmPop { from { opacity: 0; transform: scale(.95); } to { opacity: 1; transform: scale(1); } }
+  .confirm-title { font-size: 16px; font-weight: 600; color: #1f2430; margin-bottom: 10px; }
+  .confirm-msg { font-size: 13px; color: #555; line-height: 1.7; margin-bottom: 18px; }
+  .confirm-actions { display: flex; justify-content: flex-end; gap: 10px; }
+  .confirm-actions button { padding: 6px 18px; border-radius: 6px; font-size: 13px; cursor: pointer;
+                            font-family: inherit; border: 1px solid #d0d7de; background: #fff; color: #333; }
+  .confirm-actions button:hover { background: #f2f4f7; }
+  .confirm-actions button.danger { background: #d93025; border-color: #d93025; color: #fff; }
+  .confirm-actions button.danger:hover { background: #b7271d; }
 </style>
 </head>
 <body>
@@ -170,6 +199,7 @@
   <div class="bar">
     <span id="balAvailable" class="bal-chip">可用余额 —</span>
     <span id="balFloat" class="bal-chip bal-float">浮动余额 —</span>
+    <span id="balProfit" class="bal-chip bal-profit">总收益额 —</span>
     <span id="tradeCount"></span>
     <button onclick="refreshTradeTab()">刷新</button>
     <span class="trade-note">收益 =（卖出总金额 − 买入总金额）/ 买入总金额；浮动余额 = 可用余额 + 持仓市值（剩余股数 × 最新收盘价）</span>
@@ -180,15 +210,44 @@
 </div>
 
 <div class="tab-panel" id="panelProfit" style="display:none;">
-  <div class="bar">
+  <div class="curve-box">
+    <div class="curve-head">
+      <span class="curve-title">账户收益率走势</span>
+      <label>起始日期 <input type="date" id="curveStart"></label>
+      <label>结束日期 <input type="date" id="curveEnd"></label>
+      <button onclick="loadProfitCurve()">查询</button>
+      <button class="reset" onclick="resetCurveRange()">最近一年</button>
+      <span id="curveInfo" class="trade-note"></span>
+    </div>
+    <div id="profitCurve" style="height:300px;"></div>
+  </div>
+
+  <div class="trade-section-title">收益额 Top10</div>
+  <div id="top10Area">
+    <div class="empty" style="padding:16px 0;background:#fff;border-radius:8px;"><p>加载中…</p></div>
+  </div>
+
+  <div class="bar" style="margin-top:14px;">
     <span id="profitCount"></span>
     <button onclick="loadProfit()">刷新</button>
-    <span class="trade-note">收益 =（卖出总金额 + 未卖出股数 × 最新收盘价 − 买入总金额）/ 买入总金额；每页 10 只</span>
+    <span class="trade-note">全部股票收益 =（卖出总金额 + 未卖出股数 × 最新收盘价 − 买入总金额）/ 买入总金额；每页 10 只</span>
   </div>
   <div id="profitArea">
     <div class="empty"><div class="icon">⏳</div><p>加载收益分析…</p></div>
   </div>
   <div class="pager" id="profitPager"></div>
+</div>
+
+<!-- 移除股票确认弹框 -->
+<div class="confirm-mask" id="confirmMask">
+  <div class="confirm-card" role="dialog" aria-modal="true">
+    <div class="confirm-title" id="confirmTitle">移除股票池股票</div>
+    <div class="confirm-msg" id="confirmMsg">确认从股票池移除该股票？</div>
+    <div class="confirm-actions">
+      <button type="button" id="confirmCancel">取消</button>
+      <button type="button" class="danger" id="confirmOk">移除</button>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -494,12 +553,40 @@ function toggleAll(checked) {
 }
 
 // ---- 移除选中股票 ----
-function removeStocks() {
+// 页面中央浮层确认框（替代原生 confirm，样式与股票监控-监控规则删除一致）
+function confirmDialog(message, title, okText) {
+  return new Promise(function (resolve) {
+    var mask = document.getElementById('confirmMask');
+    var okBtn = document.getElementById('confirmOk');
+    var cancelBtn = document.getElementById('confirmCancel');
+    document.getElementById('confirmTitle').textContent = title || '移除股票池股票';
+    document.getElementById('confirmMsg').textContent = message || '确认从股票池移除该股票？';
+    okBtn.textContent = okText || '移除';
+    mask.classList.add('show');
+
+    function close(val) {
+      mask.classList.remove('show');
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      mask.onclick = null;
+      document.removeEventListener('keydown', onKey);
+      resolve(val);
+    }
+    function onKey(ev) { if (ev.key === 'Escape') close(false); }
+    okBtn.onclick = function () { close(true); };
+    cancelBtn.onclick = function () { close(false); };
+    mask.onclick = function (ev) { if (ev.target === mask) close(false); };
+    document.addEventListener('keydown', onKey);
+  });
+}
+
+async function removeStocks() {
   const checked = Array.from(document.querySelectorAll('input.row-cb:checked'));
   if (!checked.length) { alert('请先勾选要移除的股票'); return; }
   const codes = checked.map(cb => cb.dataset.code);
   const names = checked.map(cb => cb.dataset.name || cb.dataset.code).join('、');
-  if (!confirm('确认从股票池移除：' + names + ' ?')) return;
+  const ok = await confirmDialog('确认从股票池移除：' + names + ' ？', '移除股票池股票', '移除');
+  if (!ok) return;
   fetch('/api/my_stocks/remove', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -608,7 +695,10 @@ function switchTab(name) {
   document.getElementById('panelTrade').style.display = name === 'trade' ? '' : 'none';
   document.getElementById('panelProfit').style.display = name === 'profit' ? '' : 'none';
   if (name === 'trade') { loadBalance(); if (!_tradeLoaded) loadTrades(); }
-  if (name === 'profit' && !_profitLoaded) loadProfit();
+  if (name === 'profit') {
+    if (!_curveLoaded) loadProfitCurve();
+    if (!_profitLoaded) loadProfit();
+  }
 }
 
 // ---- 账户余额（可用余额 / 浮动余额） ----
@@ -635,8 +725,9 @@ function onTradeSaved() {
   loadBalance();
   _tradeLoaded = false;
   _profitLoaded = false;
+  _curveLoaded = false;
   if (document.getElementById('panelTrade').style.display !== 'none') loadTrades();
-  if (document.getElementById('panelProfit').style.display !== 'none') loadProfit();
+  if (document.getElementById('panelProfit').style.display !== 'none') { loadProfitCurve(); loadProfit(); }
 }
 
 function fmtMoney(v) {
@@ -653,7 +744,16 @@ function loadTrades() {
       if (d.error) { area.innerHTML = '<div class="empty">❌ ' + d.error + '</div>'; return; }
       _tradeRows = d.rows || [];
       _tradeLoaded = true;
-      document.getElementById('tradeCount').textContent = '共 ' + (d.total || 0) + ' 只';
+      const holds = _tradeRows.filter(t => (t.holding_volume || 0) > 0).length;
+      document.getElementById('tradeCount').textContent =
+        '共 ' + (d.total || 0) + ' 只（持仓 ' + holds + ' / 已卖出 ' + ((d.total || 0) - holds) + '）';
+      // 总收益额 = 各股票收益额之和（已实现 + 持仓浮动盈亏）
+      const totalProfit = _tradeRows.reduce((s, t) => s + (t.profit_amount || 0), 0);
+      const pe = document.getElementById('balProfit');
+      if (pe) {
+        pe.textContent = '总收益额 ' + (totalProfit >= 0 ? '+' : '') + fmtMoney(totalProfit);
+        pe.classList.toggle('neg', totalProfit < 0);
+      }
       renderTrades();
     })
     .catch(() => { area.innerHTML = '<div class="empty">❌ 加载失败，请重试</div>'; });
@@ -679,29 +779,53 @@ function renderTrades() {
   });
   const arrow = k => '<span class="arrow' + (k === _tradeSortKey ? ' active' : '') + '">' +
     (k === _tradeSortKey && _tradeSortDir === 'asc' ? '▲' : '▼') + '</span>';
-  let html = '<table><thead><tr>' +
-    '<th>代码</th><th class="left">名称</th><th>买入数量</th><th>买入金额</th>' +
-    '<th>卖出数量</th><th>卖出金额</th><th>最新收盘</th>' +
-    '<th class="sortable" onclick="sortTrades(\'profit_amount\')">收益额' + arrow('profit_amount') + '</th>' +
-    '<th class="sortable" onclick="sortTrades(\'profit_pct\')">收益率' + arrow('profit_pct') + '</th>' +
-    '</tr></thead><tbody>';
-  sorted.forEach(t => {
+  // 上：持仓中（持仓股数 > 0）；下：已卖出（持仓股数 = 0）
+  const holdingRows = sorted.filter(t => (t.holding_volume || 0) > 0);
+  const soldRows = sorted.filter(t => !((t.holding_volume || 0) > 0));
+
+  function rowHtml(t, withHolding) {
     const cls = t.profit_pct == null ? '' : (t.profit_pct >= 0 ? 'profit-up' : 'profit-down');
-    html += '<tr class="trade-row" data-code="' + t.ts_code + '" data-name="' + (t.stock_name || '') + '">' +
+    let h = '<tr class="trade-row" data-code="' + t.ts_code + '" data-name="' + (t.stock_name || '') + '">' +
       '<td>' + t.ts_code + '</td>' +
       '<td class="left">' + (t.stock_name || '—') + '</td>' +
       '<td>' + (t.buy_volume || 0) + '</td>' +
       '<td>' + fmtMoney(t.buy_amount) + '</td>' +
       '<td>' + (t.sell_volume || 0) + '</td>' +
-      '<td>' + (t.sell_volume ? fmtMoney(t.sell_amount) : '—') + '</td>' +
-      '<td>' + (t.latest_close == null ? '—' : t.latest_close.toFixed(2)) + '</td>' +
-      '<td class="' + cls + '">' + (t.profit_amount == null ? '—' :
+      '<td>' + (t.sell_volume ? fmtMoney(t.sell_amount) : '—') + '</td>';
+    if (withHolding) {
+      h += '<td>' + (t.latest_close == null ? '—' : t.latest_close.toFixed(2)) + '</td>' +
+        '<td>' + (t.holding_volume || 0) + '</td>' +
+        '<td>' + (t.holding_value == null ? '—' : fmtMoney(t.holding_value)) + '</td>';
+    }
+    h += '<td class="' + cls + '">' + (t.profit_amount == null ? '—' :
         (t.profit_amount >= 0 ? '+' : '') + fmtMoney(t.profit_amount)) + '</td>' +
       '<td class="' + cls + '">' + (t.profit_pct == null ? '—' :
         (t.profit_pct >= 0 ? '+' : '') + t.profit_pct.toFixed(2) + '%') + '</td>' +
       '</tr>';
-  });
-  area.innerHTML = html + '</tbody></table>';
+    return h;
+  }
+
+  function buildTable(rows, withHolding, emptyText) {
+    if (!rows.length) {
+      return '<div class="empty" style="padding:20px 0;background:#fff;border-radius:8px;">' +
+        '<p>' + emptyText + '</p></div>';
+    }
+    let h = '<table><thead><tr>' +
+      '<th>代码</th><th class="left">名称</th><th>买入数量</th><th>买入金额</th>' +
+      '<th>卖出数量</th><th>卖出金额</th>' +
+      (withHolding ? '<th>最新收盘</th><th>持仓股数</th><th>持仓市值</th>' : '') +
+      '<th class="sortable" onclick="sortTrades(\'profit_amount\')">收益额' + arrow('profit_amount') + '</th>' +
+      '<th class="sortable" onclick="sortTrades(\'profit_pct\')">收益率' + arrow('profit_pct') + '</th>' +
+      '</tr></thead><tbody>';
+    rows.forEach(t => { h += rowHtml(t, withHolding); });
+    return h + '</tbody></table>';
+  }
+
+  area.innerHTML =
+    '<div class="trade-section-title">持仓中（' + holdingRows.length + ' 只）</div>' +
+    buildTable(holdingRows, true, '暂无持仓股票') +
+    '<div class="trade-section-title">已卖出（' + soldRows.length + ' 只）</div>' +
+    buildTable(soldRows, false, '暂无已卖出股票');
 }
 
 // 点击模拟交易行：展示该股票K线（可在当前排序列表内切换上一只/下一只）
@@ -737,6 +861,120 @@ let _profitRows = [], _profitLoaded = false, _profitPage = 1;
 let _profitSortKey = 'profit_pct', _profitSortDir = 'desc';
 const PROFIT_PAGE_SIZE = 10;
 
+// ---- 账户收益率曲线（顶部日期范围，默认最近一年） ----
+let _curveLoaded = false, _curveChart = null;
+
+function fmtDateInput(d) {
+  const m = d.getMonth() + 1, day = d.getDate();
+  return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
+}
+
+function initCurveDates() {
+  const end = new Date();
+  const start = new Date();
+  start.setFullYear(start.getFullYear() - 1);
+  document.getElementById('curveStart').value = fmtDateInput(start);
+  document.getElementById('curveEnd').value = fmtDateInput(end);
+}
+
+function resetCurveRange() { initCurveDates(); loadProfitCurve(); }
+
+function loadProfitCurve() {
+  const info = document.getElementById('curveInfo');
+  const s = document.getElementById('curveStart').value;
+  const e = document.getElementById('curveEnd').value;
+  if (info) info.textContent = '加载中…';
+  fetch('/api/account_profit_curve?start=' + encodeURIComponent(s || '') +
+        '&end=' + encodeURIComponent(e || ''))
+    .then(r => r.json())
+    .then(d => {
+      if (d.error) { if (info) info.textContent = d.error; return; }
+      renderProfitCurve(d);
+      _curveLoaded = true;
+      if (info) {
+        const vals = d.values || [];
+        const lastV = vals.length ? vals[vals.length - 1] : 0;
+        info.textContent = (d.start || '') + ' ~ ' + (d.end || '') + '　区间收益率 ' +
+          (lastV >= 0 ? '+' : '') + lastV.toFixed(2) + '%（' + vals.length + ' 个交易日）';
+      }
+    })
+    .catch(() => { if (info) info.textContent = '加载失败，请重试'; });
+}
+
+function renderProfitCurve(d) {
+  const el = document.getElementById('profitCurve');
+  if (!el || typeof echarts === 'undefined') return;
+  if (!_curveChart || _curveChart.isDisposed()) _curveChart = echarts.init(el);
+  const vals = d.values || [];
+  const color = '#d93025';
+  _curveChart.setOption({
+    animation: false,
+    grid: { left: 58, right: 22, top: 26, bottom: 46 },
+    tooltip: {
+      trigger: 'axis',
+      formatter: function (ps) {
+        if (!ps || !ps.length) return '';
+        const v = Number(ps[0].value || 0);
+        return ps[0].axisValue + '<br/>账户收益率 <b style="color:' +
+          (v >= 0 ? '#d93025' : '#0f9d58') + '">' + (v >= 0 ? '+' : '') + v.toFixed(2) + '%</b>';
+      }
+    },
+    xAxis: { type: 'category', data: d.dates || [], boundaryGap: false,
+             axisLabel: { fontSize: 10 } },
+    yAxis: { type: 'value', scale: true, axisLabel: { formatter: v => v.toFixed(1) + '%' } },
+    dataZoom: [
+      { type: 'inside', start: 0, end: 100 },
+      { type: 'slider', height: 16, bottom: 8, start: 0, end: 100 }
+    ],
+    series: [{
+      name: '账户收益率', type: 'line', data: vals, showSymbol: false,
+      lineStyle: { width: 1.6, color: color }, itemStyle: { color: color },
+      areaStyle: { color: 'rgba(217,48,37,.10)' },
+      markLine: { silent: true, symbol: 'none', label: { show: false },
+                  lineStyle: { color: '#bbb', type: 'dashed', width: 1 }, data: [{ yAxis: 0 }] }
+    }]
+  }, true);
+  _curveChart.resize();
+}
+window.addEventListener('resize', function () {
+  if (_curveChart && !_curveChart.isDisposed()) _curveChart.resize();
+});
+
+// 收益额排名前 10 的股票清单
+function renderTop10(rows) {
+  const area = document.getElementById('top10Area');
+  if (!area) return;
+  const list = (rows || []).filter(t => t.profit_amount != null)
+    .slice().sort((a, b) => b.profit_amount - a.profit_amount).slice(0, 10);
+  if (!list.length) {
+    area.innerHTML = '<div class="empty" style="padding:16px 0;background:#fff;border-radius:8px;">' +
+      '<p>暂无收益数据</p></div>';
+    return;
+  }
+  let html = '<table><thead><tr><th>排名</th><th>代码</th><th class="left">名称</th>' +
+    '<th>收益额</th><th>收益率</th></tr></thead><tbody>';
+  list.forEach((t, i) => {
+    const cls = t.profit_pct == null ? '' : (t.profit_pct >= 0 ? 'profit-up' : 'profit-down');
+    html += '<tr class="trade-row" data-code="' + t.ts_code + '" data-name="' + (t.stock_name || '') + '">' +
+      '<td>' + (i + 1) + '</td>' +
+      '<td>' + t.ts_code + '</td>' +
+      '<td class="left">' + (t.stock_name || '—') + '</td>' +
+      '<td class="' + cls + '">' + (t.profit_amount >= 0 ? '+' : '') + fmtMoney(t.profit_amount) + '</td>' +
+      '<td class="' + cls + '">' + (t.profit_pct == null ? '—' :
+        (t.profit_pct >= 0 ? '+' : '') + t.profit_pct.toFixed(2) + '%') + '</td>' +
+      '</tr>';
+  });
+  area.innerHTML = html + '</tbody></table>';
+}
+
+document.getElementById('top10Area').addEventListener('click', e => {
+  const tr = e.target.closest('tr.trade-row');
+  if (!tr) return;
+  KlineModal.open({ code: tr.dataset.code, name: tr.dataset.name, onTradeSaved: onTradeSaved });
+});
+
+initCurveDates();
+
 function loadProfit() {
   const area = document.getElementById('profitArea');
   area.innerHTML = '<div class="empty"><div class="icon">⏳</div><p>加载中…</p></div>';
@@ -749,6 +987,7 @@ function loadProfit() {
       _profitLoaded = true;
       _profitPage = 1;
       document.getElementById('profitCount').textContent = '共 ' + (d.total || 0) + ' 只';
+      renderTop10(_profitRows);
       renderProfit();
     })
     .catch(() => { area.innerHTML = '<div class="empty">❌ 加载失败，请重试</div>'; });

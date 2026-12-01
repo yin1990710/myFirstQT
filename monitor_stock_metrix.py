@@ -10,6 +10,7 @@
   - break_support   ：放量跌破支撑位（收盘价下穿支撑位 且（成交量≥前N日均量的M倍 或 跌幅≥X%））
   - pct_change      ：涨跌幅异动（涨幅≥N% 或 跌幅≥M%）
   - price_break     ：放量突破固定价格（收盘价>设定价格 且 涨幅>设定涨幅）
+  - shrink_to_support：缩量到达支撑位（收盘价高于支撑位不超过X% 且 成交量<前N日均量的M倍）
 
 用法：
   python3 monitor_stock_metrix.py            # 使用全市场最新交易日
@@ -27,6 +28,7 @@ RULE_TYPE_NAMES = {
     'break_support': '放量跌破支撑位',
     'pct_change': '涨跌幅异动',
     'price_break': '放量突破固定价格',
+    'shrink_to_support': '股价缩量到达支撑位',
 }
 
 
@@ -176,6 +178,33 @@ def evaluate_rule(rule, rows, resistance, support, trade_date):
             return True, f'收盘{close:.2f}突破{price:g}，涨幅{pct:.2f}%>{pct_cond:g}%'
         return False, ''
 
+    if rule_type == 'shrink_to_support':
+        n = int(params.get('n') or 0)
+        m = float(params.get('m') or 0)
+        pct_band = float(params.get('pct') or 0)
+        if n <= 0 or m <= 0 or pct_band <= 0 or vol is None:
+            return False, ''
+        # 取收盘价下方最近的支撑位，要求收盘价高于支撑位且距离不超过 pct_band%
+        below = [lv for lv in support if lv and lv <= close]
+        if not below:
+            return False, ''
+        level = max(below)
+        dist = (close - level) / level * 100
+        # 加极小容差，避免浮点误差把恰好等于设定幅度的情况判为超出
+        if dist < 0 or dist > pct_band + 1e-9:
+            return False, ''
+        # 缩量：当日成交量小于前 n 日均量的 m 倍
+        if len(rows) <= n:
+            return False, ''
+        hist = [r.get('vol') for r in rows[1:1 + n] if r.get('vol') is not None]
+        if len(hist) < n:
+            return False, ''
+        avg_vol = sum(hist) / n
+        if avg_vol <= 0 or vol >= avg_vol * m:
+            return False, ''
+        return True, (f'收盘{close:.2f}高于支撑位{level:.2f}约{dist:.2f}%（≤{pct_band:g}%），'
+                      f'成交量{vol / avg_vol:.2f}倍<{m:g}倍')
+
     return False, ''
 
 
@@ -215,7 +244,7 @@ def main():
                 except (TypeError, ValueError):
                     params = {}
                 limit = max(int(params.get('n') or 0), 0) + 1 if rule.get('rule_type') in (
-                    'break_resistance', 'break_support') else 1
+                    'break_resistance', 'break_support', 'shrink_to_support') else 1
                 rows = load_recent_rows(cur, rule['ts_code'], target, max(limit, 2))
                 resistance, support = load_latest_levels(cur, rule['ts_code'])
                 hit, detail = evaluate_rule(rule, rows, resistance, support, target)

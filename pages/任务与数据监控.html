@@ -33,6 +33,22 @@
   .btn { border: 1px solid #1a73e8; background: #fff; color: #1a73e8; border-radius: 6px;
          padding: 6px 14px; font-size: 13px; cursor: pointer; }
   .btn:hover { background: #eef4ff; }
+  /* 例行任务定时执行时间 */
+  .schedule-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px;
+                  padding: 12px 16px; background: #fff; border-radius: 10px;
+                  box-shadow: 0 1px 4px rgba(16,42,72,.08); }
+  .schedule-bar .sched-title { font-size: 13px; font-weight: 600; color: #1a4480; }
+  .schedule-bar .sched-day { font-size: 13px; color: #6b7684; }
+  .schedule-bar .btn.primary { background: #1a73e8; color: #fff; }
+  .schedule-bar .btn.primary:hover { background: #1558b0; }
+  .schedule-bar .btn:disabled { opacity: .6; cursor: not-allowed; }
+  .sched-select { border: 1px solid #d0d7de; border-radius: 5px; padding: 5px 8px;
+                  font-size: 13px; color: #3d4752; background: #fff; }
+  .sched-select:focus { outline: none; border-color: #1a73e8; }
+  .sched-colon { color: #6b7684; }
+  .sched-state { font-size: 12.5px; color: #6b7684; }
+  .sched-state.ok { color: #159947; }
+  .sched-state.err { color: #d83a3a; }
 
   .notice { margin-top: 14px; padding: 10px 14px; border-radius: 8px; font-size: 13px; display: none; }
   .notice.warn { display: block; background: #fff6e8; color: #9a6404; border: 1px solid #f5d59a; }
@@ -163,6 +179,16 @@
     <div class="head-tools">
       <button class="btn" id="refreshBtn">立即刷新</button>
     </div>
+  </div>
+
+  <div class="schedule-bar">
+    <span class="sched-title">定时执行</span>
+    <span class="sched-day">每周一至周五</span>
+    <select class="sched-select" id="schedHour" aria-label="小时"></select>
+    <span class="sched-colon">:</span>
+    <select class="sched-select" id="schedMinute" aria-label="分钟"></select>
+    <button class="btn primary" id="schedSaveBtn">保存</button>
+    <span class="sched-state" id="schedState">读取中…</span>
   </div>
 
   <div class="notice" id="notice"></div>
@@ -707,6 +733,53 @@ fetch('/api/cron_run_all_status').then(function(r){return r.json();}).then(funct
   renderRunAll(st);
   if (st.status === 'running') pollRunAll();
 });
+
+// ---- 定时执行时间：设置例行任务每周一至周五的启动小时/分钟（写入 launchd 并即时生效） ----
+(function () {
+  var hourSel = document.getElementById('schedHour');
+  var minSel = document.getElementById('schedMinute');
+  var saveBtn = document.getElementById('schedSaveBtn');
+  var stateEl = document.getElementById('schedState');
+  if (!hourSel || !minSel || !saveBtn || !stateEl) return;
+  var pad = function (n) { return String(n).padStart(2, '0'); };
+  for (var h = 0; h < 24; h++) hourSel.appendChild(new Option(pad(h), h));
+  for (var m = 0; m < 60; m++) minSel.appendChild(new Option(pad(m), m));
+
+  function setState(text, cls) {
+    stateEl.textContent = text;
+    stateEl.className = 'sched-state' + (cls ? ' ' + cls : '');
+  }
+  async function loadSchedule() {
+    try {
+      var r = await fetch('/api/cron_schedule');
+      var d = await r.json();
+      if (!r.ok) { setState(d.error || '读取失败', 'err'); return; }
+      hourSel.value = String(d.hour);
+      minSel.value = String(d.minute);
+      setState('当前生效：每周一至周五 ' + pad(d.hour) + ':' + pad(d.minute) + ' 启动');
+    } catch (e) { setState('读取失败：' + e, 'err'); }
+  }
+  saveBtn.addEventListener('click', async function () {
+    saveBtn.disabled = true;
+    setState('保存中…');
+    try {
+      var r = await fetch('/api/cron_schedule', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hour: Number(hourSel.value), minute: Number(minSel.value) })
+      });
+      var d = await r.json();
+      if (!r.ok) { setState(d.error || '保存失败', 'err'); }
+      else if (d.reload === false) {
+        setState('已保存为 ' + pad(d.hour) + ':' + pad(d.minute) + '，但 launchd 重载失败，请手动重载', 'err');
+      } else {
+        setState('已保存：每周一至周五 ' + pad(d.hour) + ':' + pad(d.minute) + ' 启动', 'ok');
+      }
+    } catch (e) { setState('保存失败：' + e, 'err'); }
+    saveBtn.disabled = false;
+  });
+  loadSchedule();
+})();
 
 refresh();
 </script>
