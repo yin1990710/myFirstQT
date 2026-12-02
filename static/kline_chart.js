@@ -53,6 +53,7 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
       position: kind === 'res' ? 'insideEndTop' : 'insideEndBottom'
     };
     chart.setOption({ series: [{ markLine: { symbol: ['none', 'none'], data: data } }] });
+    refreshTitle();
   }
   function setWidth(dataIdx, w) {
     var data = markData();
@@ -354,6 +355,7 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
       return c;
     });
     chart.setOption({ series: series }, { replaceMerge: ['series'] });
+    refreshTitle();
   }
 
   chart.__srAdd = addLine;
@@ -373,35 +375,72 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
   }
   // 叠加指数 MA5（key → {label, color, dates, ma5}），按个股首日收盘归一化后画在同一价格轴
   var indexOverlays = {};
+  // 各指数固定使用一条独立隐藏纵轴，互不干扰、也不参与个股价格轴
+  var OVERLAY_AXIS = { szzs: 2, kc50: 3, zzqz: 4, cyb: 5 };
+  // 起伏放大系数：独立轴会自动缩放，数值放大不会改变形态，
+  // 因此把系数作用在叠加层高度上（基础占 1/3，×5 后接近满高），使波动更明显
+  var OVERLAY_AMP = 5;
+  var OVERLAY_BAND = Math.min(0.92, 0.32 * OVERLAY_AMP);
+
+  // 指数 MA5 叠加图层：直接使用指数原始 MA5 数值，各自独立缩放
+  // （每条线一条隐藏轴，数据只占 K 线区顶部约 1/3），便于对比走势
   function overlaySeries(key) {
     var cfg = indexOverlays[key];
     if (!cfg || !cfg.dates || !cfg.ma5) return null;
     var opt = chart.getOption();
     var dates = (opt.xAxis && opt.xAxis[0] && opt.xAxis[0].data) || [];
-    var kd = (opt.series && opt.series[0] && opt.series[0].data) || [];
-    if (!dates.length || !kd.length) return null;
-    var baseClose = +kd[0][1];
-    if (!isFinite(baseClose) || baseClose <= 0) return null;
+    if (!dates.length) return null;
     var byDate = {};
     for (var i = 0; i < cfg.dates.length; i++) {
       if (cfg.ma5[i] != null) byDate[cfg.dates[i]] = +cfg.ma5[i];
     }
-    var baseIdx = null;
-    for (var j = 0; j < dates.length; j++) {
-      if (byDate[dates[j]] != null) { baseIdx = byDate[dates[j]]; break; }
-    }
-    if (!baseIdx) return null;
     var data = [];
     dates.forEach(function (d) {
-      if (byDate[d] != null) data.push([d, baseClose * byDate[d] / baseIdx]);
+      var v = byDate[d];
+      if (v != null && isFinite(v)) data.push([d, +v.toFixed(2)]);
     });
+    if (!data.length) return null;
     return {
       id: 'idx-' + key, name: cfg.label || key, type: 'line',
-      data: data, xAxisIndex: 0, yAxisIndex: 0,
-      showSymbol: false, smooth: true, silent: true, z: 4,
-      lineStyle: { width: 1.4, color: cfg.color },
-      itemStyle: { color: cfg.color }
+      data: data, xAxisIndex: 0,
+      yAxisIndex: OVERLAY_AXIS[key] != null ? OVERLAY_AXIS[key] : 2,
+      showSymbol: false, smooth: true, silent: true, z: 10,
+      lineStyle: { width: 1.3, color: cfg.color, opacity: 0.85 },
+      itemStyle: { color: cfg.color, opacity: 0.85 },
+      tooltip: { valueFormatter: function (v) { return (+v).toFixed(2); } }
     };
+  }
+  // 按每条叠加线自身的原始数值设置隐藏轴范围，使其占据 K 线区顶部约 32%
+  function applyOverlayAxis(seriesList) {
+    var axes = {};
+    (seriesList || []).forEach(function (s) {
+      if (String(s.id || '').indexOf('idx-') !== 0) return;
+      var ai = s.yAxisIndex;
+      (s.data || []).forEach(function (p) {
+        var v = +p[1];
+        if (!isFinite(v)) return;
+        var a = axes[ai] || (axes[ai] = { min: Infinity, max: -Infinity });
+        if (v < a.min) a.min = v;
+        if (v > a.max) a.max = v;
+      });
+    });
+    var ys = chart.getOption().yAxis || [];
+    var next = [ys[0] || {}, ys[1] || {}];
+    for (var ai = 2; ai <= 5; ai++) {
+      var a = axes[ai];
+      if (!a || !isFinite(a.min)) {
+        next.push({ type: 'value', gridIndex: 0, show: false, min: 0, max: 1 });
+        continue;
+      }
+      var span = a.max - a.min;
+      if (!(span > 0)) span = Math.max(Math.abs(a.max) * 0.01, 1);
+      var pad = span * 0.06;
+      var maxV = a.max + pad;
+      var minV = maxV - (span + 2 * pad) / OVERLAY_BAND;
+      next.push({ type: 'value', gridIndex: 0, show: false,
+                  min: +minV.toFixed(2), max: +maxV.toFixed(2) });
+    }
+    chart.setOption({ yAxis: next });
   }
   function applyAll() {
     // BOLL 模式下图例/叠加切换后仍需保持「只显示BOLL」的状态
@@ -416,6 +455,7 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
       if (s) series.push(s);
     });
     chart.setOption({ series: series }, { replaceMerge: ['series'] });
+    applyOverlayAxis(series);
     build();
   }
   if (trends.length) applyAll();   // 初始渲染：把数据库中保存的趋势线画上
@@ -471,6 +511,7 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
       trends.forEach(function (t, i) { series.push(trendSeries(t, i)); });
     }
     chart.setOption({ series: series }, { replaceMerge: ['series'] });
+    applyOverlayAxis(series);
     if (layer) layer.style.display = on ? 'none' : '';
     build();
     if (bollCtx && typeof bollCtx.onToggle === 'function') bollCtx.onToggle(chart.__bollOn);
@@ -783,6 +824,61 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     return { up: false, pct: diff / high * 100 };
   }
 
+  // 当前主 K 线系列的 markLine 数据（压力/支撑线）
+  // 初始渲染时 title 在 setOption 之前生成，此时 getOption() 尚无数据，退回初始 markLineData
+  function markData() {
+    const opt = (chart.getOption && chart.getOption()) || null;
+    if (!opt || !opt.series) return markLineData;
+    const s = opt.series[0];
+    return (s && s.markLine && s.markLine.data) ? s.markLine.data : [];
+  }
+  // 线条类型：按颜色区分压力（红）/支撑（蓝）
+  const RES_COLOR = '#e11d48', SUP_COLOR = '#2f81f7';
+  function kindOf(d) {
+    const c = (d.lineStyle && d.lineStyle.color) || '';
+    return c === RES_COLOR ? 'res' : (c === SUP_COLOR ? 'sup' : null);
+  }
+
+  // 最近一个交易日收盘价（用于计算距压力位/支撑位的空间）
+  const lastClose = (function () {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const c = rows[i].ohlc[1];
+      if (c != null && isFinite(c) && c > 0) return +c;
+    }
+    return null;
+  })();
+
+  // 距压力位/距支撑位：取当前图中最近的一条压力/支撑线
+  // 距压力位 =（压力位 - 收盘）/ 收盘；距支撑位 =（收盘 - 支撑位）/ 收盘
+  function srDistText() {
+    if (lastClose == null) return '';
+    const data = markData();
+    if (!data || !data.length) return '';
+    const res = [], sup = [];
+    data.forEach(d => {
+      const y = (typeof d.yAxis === 'number' && isFinite(d.yAxis)) ? d.yAxis : null;
+      if (y == null) return;
+      const k = kindOf(d);
+      if (k === 'res') res.push(y);
+      else if (k === 'sup') sup.push(y);
+    });
+    const nearest = arr => {
+      let best = null, bestAbs = Infinity;
+      arr.forEach(y => {
+        const diff = Math.abs(y - lastClose);
+        if (diff < bestAbs) { bestAbs = diff; best = y; }
+      });
+      return best;
+    };
+    const fmt = v => (v >= 0 ? '' : '-') + Math.abs(v).toFixed(2) + '%';
+    let txt = '';
+    const r = nearest(res);
+    if (r != null) txt += '　　{resDist|距压力位 ' + fmt((r - lastClose) / lastClose * 100) + '}';
+    const s = nearest(sup);
+    if (s != null) txt += '　　{supDist|距支撑位 ' + fmt((lastClose - s) / lastClose * 100) + '}';
+    return txt;
+  }
+
   // 左上角标题行：总市值 + TTM PE + MA5 + MA30 + 区间涨跌幅（股票名称/代码已在浮层标题展示，不重复）
   let maIdx = ma5.length - 1;
   const maValText = (arr) => {
@@ -810,8 +906,15 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
            '　　{ma5|MA5: ' + maValText(ma5) + '}　　{ma30|MA30: ' + maValText(ma30) + '}' +
            bollTitleText() +
            (rangeStat ? '　　{' + (rangeStat.up ? 'up' : 'down') + '|区间' +
-             (rangeStat.up ? '涨幅 ' : '跌幅 ') + rangeStat.pct.toFixed(2) + '%}' : '');
+             (rangeStat.up ? '涨幅 ' : '跌幅 ') + rangeStat.pct.toFixed(2) + '%}' : '') +
+           srDistText();
   };
+
+  // 压力/支撑线增删或拖动后刷新标题（距压力位/距支撑位随之变化）
+  function refreshTitle() {
+    if (chart.isDisposed && chart.isDisposed()) return;
+    chart.setOption({ title: { text: titleText() } });
+  }
 
   // 压力/支撑线初始数据（BOLL 模式切换时用于恢复）
   const markLineData = (function () {
@@ -851,7 +954,9 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
                                   bmid: { color: '#f5a623', fontSize: 12 },
                                   blow: { color: '#2f81f7', fontSize: 12 },
                                   up: { color: '#d93025', fontSize: 12 },
-                                  down: { color: '#0f9d58', fontSize: 12 } } } },
+                                  down: { color: '#0f9d58', fontSize: 12 },
+                                  resDist: { color: '#e11d48', fontSize: 12 },
+                                  supDist: { color: '#2f81f7', fontSize: 12 } } } },
     grid: [
       // K线区高度在 55% 基础上增加 50px，使K线区与成交量区之间的分隔线累计下移 50px
       // （窗口过矮时保留至少 8px 间距，避免与成交量区重叠）
@@ -895,7 +1000,12 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     yAxis: [
       { scale: true, gridIndex: 0 },
       { scale: true, gridIndex: 1, splitNumber: 2,
-        axisLabel: { formatter: v => (v / 100000).toFixed(1) + '亿' } }
+        axisLabel: { formatter: v => (v / 100000).toFixed(1) + '亿' } },
+      // 指数 MA5 叠加图层专用隐藏轴（原始指数点位，每指数一条），与个股价格轴互不影响
+      { type: 'value', gridIndex: 0, show: false, min: 0, max: 1 },
+      { type: 'value', gridIndex: 0, show: false, min: 0, max: 1 },
+      { type: 'value', gridIndex: 0, show: false, min: 0, max: 1 },
+      { type: 'value', gridIndex: 0, show: false, min: 0, max: 1 }
     ],
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },

@@ -48,6 +48,9 @@
   #tradeArea tr.trade-row:hover { background: #eef4ff; }
   .trade-section-title { margin: 14px 0 8px; font-size: 14px; font-weight: 600; color: #333; }
   .trade-section-title:first-child { margin-top: 0; }
+  /* 持有股票的金黄色五角星标识 */
+  .star-held { color: #f5b301; font-size: 12px; margin-left: 3px;
+               text-shadow: 0 0 6px rgba(245,179,1,.55); }
   /* 账户收益率曲线 */
   .curve-box { background: #fff; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.08);
                padding: 12px 16px 6px; margin-bottom: 4px; }
@@ -269,6 +272,20 @@ function fmtPrice(v) {
 }
 
 let ROWS = [];                  // 全部股票记录
+// 当前持有（持仓股数 > 0）的股票代码，名称后展示金黄色五角星
+let _heldCodes = new Set();
+function heldStar(code) {
+  return _heldCodes.has(code) ? ' <span class="star-held" title="当前持有">★</span>' : '';
+}
+function refreshHeldCodes() {
+  return fetch('/api/simulated_trades').then(r => r.json()).then(d => {
+    _heldCodes = new Set((d.rows || [])
+      .filter(t => (t.holding_volume || 0) > 0).map(t => t.ts_code));
+    if (ROWS.length) renderTable();
+    if (_tradeLoaded) renderTrades();
+    if (_profitLoaded) { renderTop10(_profitRows); renderProfit(); }
+  }).catch(() => {});
+}
 const PAGE_SIZE = 12;           // 每页最多 12 条
 let currentPage = 1;            // 当前页码
 // ---- 顶部筛选状态 ----
@@ -341,7 +358,7 @@ function renderTable() {
     html += '<td><input type="checkbox" class="row-cb" data-code="' + r.ts_code + '" data-name="' + (r.stock_name||'').replace(/"/g,'&quot;') + '"></td>';
     html += '<td class="seq-col">' + (start + idx + 1) + '</td>';
     html += '<td class="left">' + r.ts_code + '</td>';
-    html += '<td class="left">' + (r.stock_name || '') + '</td>';
+    html += '<td class="left">' + (r.stock_name || '') + heldStar(r.ts_code) + '</td>';
     html += '<td>' + r.selected_date + '</td>';
     html += '<td>' + fmtPrice(r.buy_price) + '</td>';
     html += '<td>' + fmtPrice(r.latest_close) + '</td>';
@@ -726,6 +743,7 @@ function onTradeSaved() {
   _tradeLoaded = false;
   _profitLoaded = false;
   _curveLoaded = false;
+  refreshHeldCodes();
   if (document.getElementById('panelTrade').style.display !== 'none') loadTrades();
   if (document.getElementById('panelProfit').style.display !== 'none') { loadProfitCurve(); loadProfit(); }
 }
@@ -744,6 +762,8 @@ function loadTrades() {
       if (d.error) { area.innerHTML = '<div class="empty">❌ ' + d.error + '</div>'; return; }
       _tradeRows = d.rows || [];
       _tradeLoaded = true;
+      // 同步持有股票集合（用于名称后五角星）
+      _heldCodes = new Set(_tradeRows.filter(t => (t.holding_volume || 0) > 0).map(t => t.ts_code));
       const holds = _tradeRows.filter(t => (t.holding_volume || 0) > 0).length;
       document.getElementById('tradeCount').textContent =
         '共 ' + (d.total || 0) + ' 只（持仓 ' + holds + ' / 已卖出 ' + ((d.total || 0) - holds) + '）';
@@ -787,7 +807,7 @@ function renderTrades() {
     const cls = t.profit_pct == null ? '' : (t.profit_pct >= 0 ? 'profit-up' : 'profit-down');
     let h = '<tr class="trade-row" data-code="' + t.ts_code + '" data-name="' + (t.stock_name || '') + '">' +
       '<td>' + t.ts_code + '</td>' +
-      '<td class="left">' + (t.stock_name || '—') + '</td>' +
+      '<td class="left">' + (t.stock_name || '—') + heldStar(t.ts_code) + '</td>' +
       '<td>' + (t.buy_volume || 0) + '</td>' +
       '<td>' + fmtMoney(t.buy_amount) + '</td>' +
       '<td>' + (t.sell_volume || 0) + '</td>' +
@@ -958,7 +978,7 @@ function renderTop10(rows) {
     html += '<tr class="trade-row" data-code="' + t.ts_code + '" data-name="' + (t.stock_name || '') + '">' +
       '<td>' + (i + 1) + '</td>' +
       '<td>' + t.ts_code + '</td>' +
-      '<td class="left">' + (t.stock_name || '—') + '</td>' +
+      '<td class="left">' + (t.stock_name || '—') + heldStar(t.ts_code) + '</td>' +
       '<td class="' + cls + '">' + (t.profit_amount >= 0 ? '+' : '') + fmtMoney(t.profit_amount) + '</td>' +
       '<td class="' + cls + '">' + (t.profit_pct == null ? '—' :
         (t.profit_pct >= 0 ? '+' : '') + t.profit_pct.toFixed(2) + '%') + '</td>' +
@@ -974,6 +994,7 @@ document.getElementById('top10Area').addEventListener('click', e => {
 });
 
 initCurveDates();
+refreshHeldCodes();   // 初始化持有股票集合（名称后金黄色五角星）
 
 function loadProfit() {
   const area = document.getElementById('profitArea');
@@ -1031,7 +1052,7 @@ function renderProfit() {
     const cls = t.profit_pct == null ? '' : (t.profit_pct >= 0 ? 'profit-up' : 'profit-down');
     html += '<tr>' +
       '<td>' + t.ts_code + '</td>' +
-      '<td class="left">' + (t.stock_name || '—') + '</td>' +
+      '<td class="left">' + (t.stock_name || '—') + heldStar(t.ts_code) + '</td>' +
       '<td class="' + cls + '">' + (t.profit_amount == null ? '—' :
         (t.profit_amount >= 0 ? '+' : '') + fmtMoney(t.profit_amount)) + '</td>' +
       '<td class="' + cls + '">' + (t.profit_pct == null ? '—' :

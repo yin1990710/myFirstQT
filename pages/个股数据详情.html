@@ -796,6 +796,13 @@ function exportCsv() {
       msgEl.textContent = '已恢复固定查询条件';
     }
   }
+
+  // 日期框默认填入最近一个交易日（URL 参数或固定条件未指定日期时）
+  if (!dateInput.value) {
+    fetch('/api/latest_trade_date').then(r => r.json()).then(d => {
+      if (!dateInput.value && d && d.latest_date) dateInput.value = toISO(d.latest_date);
+    }).catch(() => {});
+  }
 })();
 renderHead();
 doQuery();

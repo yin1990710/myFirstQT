@@ -148,6 +148,39 @@
     100% { transform: translateY(0) rotate(-4deg); }
   }
 
+  /* 人民币从天而降 */
+  .money-rain { position: fixed; inset: 0; overflow: hidden; pointer-events: none;
+                z-index: 1; }
+  .money-note {
+    position: absolute; top: -70px;
+    border-radius: 3px; border: 1px solid rgba(255,255,255,.6);
+    background: linear-gradient(135deg, #a7f3d0, #34d399 45%, #059669);
+    color: #065f46; font-weight: 800;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 6px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.25);
+    will-change: transform, opacity;
+    animation: moneyFall linear forwards;
+  }
+  .money-note::before { content: ''; position: absolute; inset: 3px;
+    border: 1px dashed rgba(255,255,255,.55); border-radius: 2px; }
+  .money-note span { display: inline-block; position: relative; z-index: 1;
+    animation: moneySway ease-in-out infinite alternate; }
+  /* 少量金色纸币（50/100 元） */
+  .money-note.gold {
+    background: linear-gradient(135deg, #fef3c7, #fbbf24 45%, #d97706);
+    color: #7c2d12;
+  }
+  @keyframes moneyFall {
+    0%   { transform: translateY(-10vh) rotate(0deg); opacity: 0; }
+    6%   { opacity: 1; }
+    100% { transform: translateY(112vh) rotate(var(--spin, 360deg)); opacity: .95; }
+  }
+  @keyframes moneySway {
+    from { transform: translateX(-12px) rotate(-10deg); }
+    to   { transform: translateX(12px) rotate(10deg); }
+  }
+  @media (prefers-reduced-motion: reduce) { .money-rain { display: none; } }
+
   @media (max-width: 520px) {
     .wheel-wrap { width: 300px; height: 300px; }
     .quote-list { grid-template-columns: repeat(2, 1fr); }
@@ -169,6 +202,8 @@
   <div class="balloon b6" style="right: 18%; animation-delay: 4.0s;">纪律</div>
   <div class="balloon b2" style="right: 3%;  animation-delay: 5.6s;">风险</div>
 </div>
+
+<div class="money-rain" id="moneyRain" aria-hidden="true"></div>
 
 <header class="navbar">
   <a class="brand" href="/" title="力矩量化选股平台">
@@ -383,6 +418,48 @@ btnSpin.addEventListener('click', () => {
 
 // 页面关闭清理
 window.addEventListener('beforeunload', () => clearInterval(tickTimer));
+
+// ---------- 人民币从天而降 ----------
+(function () {
+  const layer = document.getElementById('moneyRain');
+  if (!layer) return;
+  const VALUES = ['¥100', '¥50', '¥20', '¥5'];
+  const MAX_ACTIVE = 18;
+  let active = 0;
+
+  function spawn() {
+    if (active >= MAX_ACTIVE) return;
+    const note = document.createElement('div');
+    const isGold = Math.random() < 0.3;
+    note.className = 'money-note' + (isGold ? ' gold' : '');
+    note.innerHTML = '<span>' + VALUES[(Math.random() * VALUES.length) | 0] + '</span>';
+
+    const size = 0.75 + Math.random() * 0.6;       // 纸币大小
+    const left = Math.random() * 96;               // 水平位置 vw
+    const spin = (Math.random() < 0.5 ? -1 : 1) * (180 + Math.random() * 420);
+    note.style.left = left + 'vw';
+    note.style.width = (42 * size).toFixed(1) + 'px';
+    note.style.height = (22 * size).toFixed(1) + 'px';
+    note.style.fontSize = (11 * size).toFixed(1) + 'px';
+    note.style.setProperty('--spin', spin.toFixed(0) + 'deg');
+    note.style.animationDuration = (6 + Math.random() * 5).toFixed(2) + 's';
+    note.style.animationDelay = (Math.random() * 0.8).toFixed(2) + 's';
+    const sway = note.querySelector('span');
+    sway.style.animationDuration = (2 + Math.random() * 2).toFixed(2) + 's';
+
+    active++;
+    note.addEventListener('animationend', (e) => {
+      if (e.animationName !== 'moneyFall') return;
+      note.remove();
+      active--;
+    });
+    layer.appendChild(note);
+  }
+
+  // 均匀持续飘落 + 首屏快速起量
+  setInterval(spawn, 480);
+  for (let i = 0; i < 6; i++) setTimeout(spawn, i * 260);
+})();
 </script>
 </body>
 </html>

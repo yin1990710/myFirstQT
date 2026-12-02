@@ -3371,6 +3371,10 @@ def api_kline():
             'circ_mv_yi': round(b['circ_mv'] / 10000, 2) if b['circ_mv'] is not None else None,
             'pe_ttm': b['pe_ttm'],
         }
+    # 所属行业（东方财富行业板块，供K线标题悬浮卡片展示）
+    ind_rows = query_db(
+        "SELECT board_name FROM stock_dfcf_industry_t WHERE ts_code = %s LIMIT 1", (code,))
+    industry = ind_rows[0]['board_name'] if ind_rows else None
     klines, vols, amounts = [], [], []
     for r in rows:
         klines.append({
@@ -3389,6 +3393,7 @@ def api_kline():
         'vols': vols,
         'amounts': amounts,
         'basic': basic,
+        'industry': industry,
         'marks': [{'date': _fmt_date(m['selected_date']),
                    'strategy': m['strategy']} for m in marks],
     })
@@ -3526,6 +3531,7 @@ def _to_trend_lines(value):
 
 # 可叠加到个股K线上的指数 MA5（key → (ts_code, 名称)）
 _INDEX_MA5_MAP = {
+    'szzs': ('000001.SH', '上证指数'),
     'kc50': ('000688.SH', '科创50'),
     'zzqz': ('000985.CSI', '中证全指'),
     'cyb': ('399006.SZ', '创业板'),
@@ -3537,7 +3543,7 @@ def api_index_ma5():
     """返回指定指数最近约 600 个交易日的 MA5，供个股K线叠加展示。"""
     key = (request.args.get('key') or '').strip()
     if key not in _INDEX_MA5_MAP:
-        return jsonify({'ok': False, 'error': 'key 须为 kc50 / zzqz / cyb'}), 400
+        return jsonify({'ok': False, 'error': 'key 须为 szzs / kc50 / zzqz / cyb'}), 400
     ts_code, name = _INDEX_MA5_MAP[key]
 
     rows_full = query_db("""

@@ -20,6 +20,7 @@
     '    <div class="kline-modal-head">' +
     '      <span class="kline-modal-title" id="klineModalTitle">K线</span>' +
     '      <div class="kline-modal-actions">' +
+    '        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="szzs" title="叠加上证指数 MA5">上证指数MA5</button>' +
     '        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="kc50" title="叠加科创50 MA5">科创50MA5</button>' +
     '        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="zzqz" title="叠加中证全指 MA5">中证全指MA5</button>' +
     '        <button class="kline-modal-sr kline-idx-btn" type="button" data-index-overlay="cyb" title="叠加创业板指数 MA5">创业板MA5</button>' +
@@ -40,7 +41,7 @@
 
   var modal = null, body = null, titleEl = null, prevBtn = null, nextBtn = null, fsBtn = null;
   var state = { code: null, name: '', date: '', nav: null, srLoaded: false,
-                dataUrl: '', lineApi: '/api/stock_sr_levels' };
+                industry: '', dataUrl: '', lineApi: '/api/stock_sr_levels' };
   var bound = false;
 
   function q(sel) { return modal ? modal.querySelector(sel) : null; }
@@ -95,6 +96,18 @@
     }
   }
 
+  // 浮层标题：名称 + 代码；有行业时鼠标悬浮展示半透明行业卡片
+  function renderTitle(name, code) {
+    if (!titleEl) return;
+    var txt = (name ? name + ' ' : '') + code;
+    if (!state.industry) {
+      titleEl.textContent = txt;
+      return;
+    }
+    titleEl.innerHTML = '<span class="km-title-main">' + txt +
+      '<span class="km-ind-tip">行业：' + state.industry + '</span></span>';
+  }
+
   function applyNav(nav) {
     state.nav = nav || {};
     if (prevBtn) prevBtn.disabled = !!state.nav.prevDisabled;
@@ -125,6 +138,7 @@
     modal.style.display = 'none';
     state.code = null;
     state.name = '';
+    state.industry = '';
     state.date = '';
     state.nav = null;
     state.srLoaded = false;
@@ -137,6 +151,7 @@
 
   // ---- 叠加指数 MA5 ----
   var INDEX_DEFS = {
+    szzs: { label: '上证指数MA5', color: '#f59e0b' },
     kc50: { label: '科创50MA5', color: '#22d3ee' },
     zzqz: { label: '中证全指MA5', color: '#f472b6' },
     cyb: { label: '创业板MA5', color: '#a3e635' }
@@ -203,6 +218,9 @@
       } catch (e) { srLoaded = false; }
       if (state.code !== code) return;
       state.srLoaded = srLoaded;
+      // 行业（从 /api/kline 返回），用于标题悬浮卡片
+      state.industry = d.industry || '';
+      renderTitle(d.stock_name || name, code);
       var vols = (d.vols || []).slice(-400);
       var amounts = (d.amounts || []).slice(-400);
       if (!window.KlineChart) {
@@ -242,7 +260,8 @@
       return;
     }
     close();
-    titleEl.textContent = (name ? name + ' ' : '') + code;
+    state.industry = '';
+    renderTitle(name, code);
     body.innerHTML = '<div class="kline-loading">加载K线数据中…</div>';
     modal.style.display = 'flex';
     state.code = code;

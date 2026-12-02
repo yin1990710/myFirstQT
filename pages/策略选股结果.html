@@ -1133,10 +1133,6 @@ function renderPager(cur, totalPages) {
 
 function renderCell(r, c) {
   const content = fmt(r[c.key], c.type);
-  // 代码/名称列渲染为个股详情页链接
-  if (c.link && r.ts_code) {
-    return `<td><a class="stocklink" href="/stock?code=${encodeURIComponent(r.ts_code)}">${content}</a></td>`;
-  }
   return `<td>${content}</td>`;
 }
 
