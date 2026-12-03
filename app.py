@@ -117,6 +117,19 @@ def inject_auth_script(resp):
                 "el.innerHTML=d.account+' <a href=\"/logout\" style=\"color:#fff;"
                 "font-size:12px;text-decoration:none;margin-left:6px;opacity:.8;\">退出</a>';"
                 'nb.appendChild(el);});'
+                # 导航栏「股票监控」红圈角标：当天触发的监控规则条数（为 0 时不展示）
+                "var ma=document.querySelector('.navbar nav a[href=\"/monitor\"]');"
+                "if(ma){ma.style.position='relative';"
+                "fetch('/api/monitor/today_count').then(r=>r.json()).then(d=>{"
+                "if(!d||!d.count) return;"
+                "var b=document.createElement('span');"
+                "b.textContent=d.count>99?'99+':d.count;"
+                "b.title='今日触发监控规则 '+d.count+' 条';"
+                "b.style.cssText='position:absolute;top:5px;right:0;min-width:16px;height:16px;"
+                "line-height:16px;padding:0 4px;background:#e53935;color:#fff;font-size:11px;"
+                "font-weight:700;border-radius:9px;text-align:center;box-sizing:border-box;"
+                "box-shadow:0 1px 2px rgba(0,0,0,.35);';"
+                "ma.appendChild(b);}).catch(()=>{});}"
                 '})();</script>'
             )
             html = html.replace('</body>', script + '</body>')
@@ -3371,10 +3384,13 @@ def api_kline():
             'circ_mv_yi': round(b['circ_mv'] / 10000, 2) if b['circ_mv'] is not None else None,
             'pe_ttm': b['pe_ttm'],
         }
-    # 所属行业（东方财富行业板块，供K线标题悬浮卡片展示）
+    # 所属行业/板块（东方财富行业板块，供K线标题悬浮卡片展示）
+    # 一只股票通常归属多个板块，取前 10 个（至少 5 个，数据不足时返回实际数量）
     ind_rows = query_db(
-        "SELECT board_name FROM stock_dfcf_industry_t WHERE ts_code = %s LIMIT 1", (code,))
-    industry = ind_rows[0]['board_name'] if ind_rows else None
+        "SELECT board_name FROM stock_dfcf_industry_t WHERE ts_code = %s "
+        "ORDER BY id LIMIT 10", (code,))
+    industries = [r['board_name'] for r in ind_rows] if ind_rows else []
+    industry = industries[0] if industries else None
     klines, vols, amounts = [], [], []
     for r in rows:
         klines.append({
@@ -3394,34 +3410,41 @@ def api_kline():
         'amounts': amounts,
         'basic': basic,
         'industry': industry,
+        'industries': industries,
         'marks': [{'date': _fmt_date(m['selected_date']),
                    'strategy': m['strategy']} for m in marks],
     })
 
 
 # ---- K线浮层压力位/支撑位的手工调整值（按股票最新 trade_date 行存储） ----
-_SR_CODE_RE = re.compile(r'^\d{6}(\.(SH|SZ|BJ))?$', re.IGNORECASE)
+_SR_CODE_RE = re.compile(r'^\d{6}(\.(SH|SZ|BJ|CSI))?$', re.IGNORECASE)
 
 
 def _normalize_sr_code(code):
-    """校验代码：6 位数字，可选 .SH/.SZ/.BJ 后缀；非法返回 None。"""
+    """校验代码：6 位数字，可选 .SH/.SZ/.BJ/.CSI 后缀；非法返回 None。"""
     code = (code or '').strip().upper()
     return code if _SR_CODE_RE.match(code) else None
 
 
 def _resolve_sr_ts_code(code):
-    """把 6 位代码补全为 stock_daily_t 实际使用的 ts_code（如 600000.SH）。"""
-    rows = query_db(
-        "SELECT DISTINCT ts_code FROM stock_daily_t "
-        "WHERE ts_code = %s OR ts_code LIKE %s LIMIT 3",
-        (code, code + '.%'),
-    )
-    if not rows:
-        return None
-    for r in rows:
-        if r['ts_code'] == code:
-            return code
-    return rows[0]['ts_code']
+    """把 6 位代码补全为行情表中的 ts_code。
+
+    优先在 stock_daily_t（个股）中查找，未命中时回退到 index_daily_t（指数），
+    这样大盘指标概览页的指数 K 线也能把压力/支撑线保存到 stock_line_t。
+    """
+    for table in ('stock_daily_t', 'index_daily_t'):
+        rows = query_db(
+            "SELECT DISTINCT ts_code FROM %s "
+            "WHERE ts_code = %%s OR ts_code LIKE %%s LIMIT 3" % table,
+            (code, code + '.%'),
+        )
+        if not rows:
+            continue
+        for r in rows:
+            if r['ts_code'] == code:
+                return code
+        return rows[0]['ts_code']
+    return None
 
 
 def _resolve_etf_ts_code(code):
@@ -4871,6 +4894,17 @@ def api_monitor_logs():
         'create_time': r['create_time'].strftime('%Y-%m-%d %H:%M:%S') if r.get('create_time') else '',
     } for r in rows]
     return jsonify({'ok': True, 'logs': items})
+
+
+@app.route('/api/monitor/today_count')
+def api_monitor_today_count():
+    """返回当天被触发的监控规则条数（去重规则），用于导航栏红色角标。"""
+    rows = query_db(
+        "SELECT COUNT(DISTINCT rule_id) AS n FROM stock_monitor_log_t "
+        "WHERE trade_date = DATE_FORMAT(CURDATE(), '%%Y%%m%%d')")
+    if rows is None:
+        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
+    return jsonify({'ok': True, 'count': int(rows[0].get('n') or 0)})
 
 
 if __name__ == '__main__':

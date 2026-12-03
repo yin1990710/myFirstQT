@@ -41,7 +41,7 @@
 
   var modal = null, body = null, titleEl = null, prevBtn = null, nextBtn = null, fsBtn = null;
   var state = { code: null, name: '', date: '', nav: null, srLoaded: false,
-                industry: '', dataUrl: '', lineApi: '/api/stock_sr_levels' };
+                industries: [], dataUrl: '', lineApi: '/api/stock_sr_levels' };
   var bound = false;
 
   function q(sel) { return modal ? modal.querySelector(sel) : null; }
@@ -96,16 +96,14 @@
     }
   }
 
-  // 浮层标题：名称 + 代码；有行业时鼠标悬浮展示半透明行业卡片
+  // 浮层标题：名称 + 代码；有行业时鼠标悬浮展示半透明行业卡片（统一由 KlineChart 组件渲染）
   function renderTitle(name, code) {
     if (!titleEl) return;
-    var txt = (name ? name + ' ' : '') + code;
-    if (!state.industry) {
-      titleEl.textContent = txt;
-      return;
+    if (window.KlineChart && KlineChart.renderTitle) {
+      KlineChart.renderTitle(titleEl, name, code, state.industries);
+    } else {
+      titleEl.textContent = (name ? name + ' ' : '') + code;
     }
-    titleEl.innerHTML = '<span class="km-title-main">' + txt +
-      '<span class="km-ind-tip">行业：' + state.industry + '</span></span>';
   }
 
   function applyNav(nav) {
@@ -138,7 +136,7 @@
     modal.style.display = 'none';
     state.code = null;
     state.name = '';
-    state.industry = '';
+    state.industries = [];
     state.date = '';
     state.nav = null;
     state.srLoaded = false;
@@ -218,8 +216,9 @@
       } catch (e) { srLoaded = false; }
       if (state.code !== code) return;
       state.srLoaded = srLoaded;
-      // 行业（从 /api/kline 返回），用于标题悬浮卡片
-      state.industry = d.industry || '';
+      // 行业板块（从 /api/kline 返回，可能多个），用于标题悬浮标签卡片
+      state.industries = Array.isArray(d.industries) ? d.industries
+        : (d.industry ? [d.industry] : []);
       renderTitle(d.stock_name || name, code);
       var vols = (d.vols || []).slice(-400);
       var amounts = (d.amounts || []).slice(-400);
@@ -260,7 +259,7 @@
       return;
     }
     close();
-    state.industry = '';
+    state.industries = [];
     renderTitle(name, code);
     body.innerHTML = '<div class="kline-loading">加载K线数据中…</div>';
     modal.style.display = 'flex';

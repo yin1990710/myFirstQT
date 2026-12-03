@@ -93,6 +93,19 @@
   .kline-modal { position: fixed; inset: 0; z-index: 2000; display: none;
                  align-items: center; justify-content: center; }
   .kline-modal-mask { position: absolute; inset: 0; background: rgba(0,0,0,.65); }
+  /* 上一只 / 下一只（首尾循环） */
+  .kline-nav { position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
+               width: 30px; height: 46px; padding: 0; background: none; border: none;
+               cursor: pointer; display: flex; align-items: center; justify-content: center;
+               opacity: .92; }
+  .kline-nav::before { content: ''; display: block; width: 0; height: 0;
+                       border-top: 12px solid transparent; border-bottom: 12px solid transparent; }
+  .kline-nav-prev::before { border-right: 16px solid #fff; }
+  .kline-nav-next::before { border-left: 16px solid #fff; }
+  .kline-nav:hover:not(:disabled) { opacity: 1; }
+  .kline-nav:disabled { opacity: .25; cursor: not-allowed; }
+  .kline-nav-prev { left: max(6px, calc(50% - min(550px, 46vw) - 40px)); }
+  .kline-nav-next { right: max(6px, calc(50% - min(550px, 46vw) - 40px)); }
   .kline-modal-card { position: relative; background: #0b0f14; border: 1px solid #2a323d;
                       border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.6);
                       width: min(1100px, 92vw); height: min(660px, 84vh);
@@ -226,6 +239,8 @@
 <!-- K线浮层 -->
 <div class="kline-modal" id="klineModal">
   <div class="kline-modal-mask" data-close-kline></div>
+  <button class="kline-nav kline-nav-prev" type="button" id="klinePrevBtn" title="上一只" aria-label="上一只"></button>
+  <button class="kline-nav kline-nav-next" type="button" id="klineNextBtn" title="下一只" aria-label="下一只"></button>
   <div class="kline-modal-card">
     <div class="kline-modal-head">
       <span class="kline-modal-title" id="klineModalTitle">K线</span>
@@ -477,21 +492,63 @@ let _klineModalCode = null;                  // 当前浮层展示的股票代�
 let _klineModalName = '';                    // 当前浮层展示的股票名称（监控预警用）
 let _klineModalDate = '';                    // 当前浮层最新交易日（加入股票池用）
 let _klineModalSrLoaded = false;             // 是否成功读到数据库中的压力/支撑位
+const klinePrevBtn = document.getElementById('klinePrevBtn');
+const klineNextBtn = document.getElementById('klineNextBtn');
+let _klineNavList = [];                      // 当前浮层的切换顺序（筛选排序后的全部股票）
+let _klineNavIdx = -1;                       // 当前股票在切换顺序中的下标
 
 function openKlineModal(ev, trEl, code){
   if (ev && ev.target && ev.target.tagName === 'INPUT') return;   // 点checkbox不弹层
   const cb = trEl.querySelector('input.row-cb');
   const name = (cb && cb.dataset.name) || '';
+  // 切换顺序取自当前筛选排序后的全部结果（跨分页），首尾循环
+  _klineNavList = getFiltered().map(r => ({ code: r.ts_code || '', name: r.stock_name || '' }));
+  _klineNavIdx = _klineNavList.findIndex(x => x.code === code);
+  if (_klineNavIdx < 0) { _klineNavList = [{ code: code, name: name }]; _klineNavIdx = 0; }
+  _openKline(code, name);
+}
+
+// 按代码打开浮层（表格行点击与上一只/下一只共用）
+function _openKline(code, name){
   closeKlineModal();
   _klineModalCode = code;
   _klineModalName = name;
   _klineModalSrLoaded = false;
   if (window.AddToPool) AddToPool.reset();
-  klineModalTitle.textContent = (name ? name + ' ' : '') + code;
+  // 标题先不带行业，接口返回后再由统一组件补上悬浮行业卡片
+  if (window.KlineChart && KlineChart.renderTitle) {
+    KlineChart.renderTitle(klineModalTitle, name, code, '');
+  } else {
+    klineModalTitle.textContent = (name ? name + ' ' : '') + code;
+  }
   klineModalBody.innerHTML = '<div class="kline-loading">加载K线…</div>';
   klineModal.style.display = 'flex';
+  _updateNavBtns();
   loadKline(code);
 }
+
+function _updateNavBtns(){
+  const single = _klineNavList.length <= 1 || _klineNavIdx < 0;
+  klinePrevBtn.disabled = single;
+  klineNextBtn.disabled = single;
+}
+
+// dir=-1 上一只，dir=1 下一只；最后一只的下一只为第一只，第一只的上一只为最后一只
+function stepKline(dir){
+  const n = _klineNavList.length;
+  if (n <= 1 || _klineNavIdx < 0) return;
+  const targetIdx = (_klineNavIdx + dir + n) % n;
+  const target = _klineNavList[targetIdx];
+  if (!target || !target.code) return;
+  // 目标股票在其他分页时同步表格分页，关闭浮层后可直接看到该行
+  const page = Math.floor(targetIdx / PAGE_SIZE) + 1;
+  if (page !== curPage) { curPage = page; renderBody(); }
+  _klineNavIdx = targetIdx;
+  _openKline(target.code, target.name);
+}
+
+klinePrevBtn.addEventListener('click', () => stepKline(-1));
+klineNextBtn.addEventListener('click', () => stepKline(1));
 
 // 【监控预警】按钮：对当前浮层股票配置预警规则
 document.getElementById('monitorAlertBtn').addEventListener('click', function () {
@@ -612,6 +669,11 @@ async function loadKline(code){
     const d = await fetch('/api/kline?code=' + encodeURIComponent(code)).then(r => r.json());
     if(d.error){ klineModalBody.innerHTML = `<div class="kline-loading">${d.error}</div>`; return; }
     if (_klineModalCode !== code) return;   // 已切换到其他股票则忽略
+    // 统一组件：标题 + 悬浮行业板块标签
+    if (window.KlineChart && KlineChart.renderTitle) {
+      KlineChart.renderTitle(klineModalTitle, d.stock_name || _klineModalName, code,
+                             d.industries || d.industry || '');
+    }
     _klineModalDate = (d.klines && d.klines.length) ? d.klines[d.klines.length - 1].date : '';
     // 优先读取数据库保存的压力/支撑位（读取成功才允许关闭时回写）
     let sr = null, srLoaded = false;

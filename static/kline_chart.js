@@ -1171,5 +1171,61 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
   container._resizeHandler = resizeHandler;
 }
 
-window.KlineChart = { render: renderInlineChart, isStrategyOn: readStrategyOn };
+// ---- 浮层标题（全站统一）：名称 + 代码；行业板块小浮层独立位于标题栏上方 ----
+var TITLE_STYLE_ID = 'kline-title-ind-style';
+function ensureTitleStyle() {
+  if (document.getElementById(TITLE_STYLE_ID)) return;
+  var st = document.createElement('style');
+  st.id = TITLE_STYLE_ID;
+  st.textContent =
+    '.km-ind-panel{display:flex;flex-wrap:wrap;align-items:center;gap:4px;' +
+    'width:fit-content;max-width:calc(100% - 28px);margin:8px auto 0;' +
+    'padding:4px 10px;border-radius:8px;background:rgba(22,26,34,.55);' +
+    'border:1px solid rgba(255,255,255,.14);box-shadow:0 4px 14px rgba(0,0,0,.25);' +
+    '-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);' +
+    'font-size:12px;line-height:1.5;flex-shrink:0;}' +
+    '.km-ind-panel .km-ind-panel-lb{color:rgba(255,255,255,.6);font-size:11px;' +
+    'margin-right:2px;white-space:nowrap;}' +
+    '.km-ind-panel .km-ind-panel-tags{display:flex;flex-wrap:wrap;gap:4px;}' +
+    '.km-ind-panel .km-ind-panel-tag{display:inline-block;padding:1px 7px;' +
+    'border-radius:9px;font-size:11px;line-height:16px;white-space:nowrap;' +
+    'color:#e8edf5;background:rgba(255,255,255,.1);' +
+    'border:1px solid rgba(255,255,255,.18);}';
+  document.head.appendChild(st);
+}
+function escapeTitleHtml(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+// 渲染浮层标题：行业板块小浮层固定在标题栏上方（与功能栏分行），标题仍显示名称+代码。
+// industry 支持字符串或数组，最多展示 10 个标签。
+function renderTitle(el, name, code, industry) {
+  if (!el) return;
+  ensureTitleStyle();
+  el.textContent = (name ? name + ' ' : '') + (code || '');
+  var card = el.closest ? el.closest('.kline-modal-card') : null;
+  if (!card) return;
+  var panel = card.querySelector('.km-ind-panel');
+  var list = Array.isArray(industry) ? industry : (industry ? [industry] : []);
+  list = list.filter(function (s) { return s != null && String(s).trim(); })
+             .map(function (s) { return String(s).trim(); })
+             .slice(0, 10);
+  if (!list.length) {
+    if (panel) panel.remove();
+    return;
+  }
+  if (!panel) {
+    panel = document.createElement('div');
+    panel.className = 'km-ind-panel';
+    card.insertBefore(panel, card.firstChild);   // 独立成行，位于标题栏上方
+  }
+  var tags = list.map(function (nm) {
+    return '<span class="km-ind-panel-tag">' + escapeTitleHtml(nm) + '</span>';
+  }).join('');
+  panel.innerHTML = '<span class="km-ind-panel-lb">行业板块</span>' +
+    '<span class="km-ind-panel-tags">' + tags + '</span>';
+}
+
+window.KlineChart = { render: renderInlineChart, isStrategyOn: readStrategyOn,
+                      renderTitle: renderTitle };
 })();
