@@ -12,8 +12,10 @@ wave23_scanner.py — 波浪理论 2浪末 / 3浪初 识别器
 3. 结构：1 浪涨幅 ≥ 15%，2 浪回撤处于 0.382~0.786 且不跌破 P0。
 4. 2 浪末综合评分 ≥ 65 分（价位/时间/量能/均线/MACD/KDJ）。
 5. 入选状态（phase）：WAVE2_OBSERVE、WAVE2_END_SIGNAL、WAVE3_EARLY。
-6. 排除：收盘跌破 P0（INVALID）、近 5 日曾收于 T1 上方但已跌回（FAILED_BREAKOUT）。
-7. 选股结果写入 strategy_selected_stock_daily_t（策略名取 STRATEGY_NAME）。
+6. 最近 3 个交易日 MA5 斜率 > 0（MA5_最新 > MA5_3个交易日前）。
+7. 最近交易日 |收盘价 - MA30| / MA30 < 10%（贴近 30 日均线）。
+8. 排除：收盘跌破 P0（INVALID）、近 5 日曾收于 T1 上方但已跌回（FAILED_BREAKOUT）。
+9. 选股结果写入 strategy_selected_stock_daily_t（策略名取 STRATEGY_NAME）。
 
 依据框架（左侧圈区、右侧触发）：
   ① 波浪走势：1浪(低点P0→高点T1，涨幅≥阈值) → 2浪回调(回撤0.382~0.786，不破P0)
@@ -66,6 +68,8 @@ MIN_TOTAL_MV_WAN  = 1_000_000      # 总市值下限 100 亿（单位：万元�
 MAX_TOTAL_MV_WAN  = 20_000_000     # 总市值上限 2000 亿（单位：万元）
 MIN_AMOUNT_YI     = 5.0            # 最新日成交额下限（亿元；stock_daily_t.amount 单位千元）
 SELECT_PHASES = {"WAVE2_OBSERVE", "WAVE2_END_SIGNAL", "WAVE3_EARLY"}   # 入选状态
+MA5_SLOPE_DAYS    = 3              # 入选附加条件：最近 N 日 MA5 斜率须 > 0
+MA30_DEVIATION_MAX = 0.10          # 入选附加条件：|收盘 - MA30| / MA30 须小于该比例
 
 # ---------------- 常量（阈值均可按品种波动性调整） ----------------
 MIN_WAVE1_RISE   = 0.15      # 1浪最小涨幅 15%
@@ -139,7 +143,7 @@ def scan_from_db(target_date: str = None, limit: int = 0) -> tuple:
     """从数据库扫描全市场符合市值/成交额门槛的股票，返回 (ts_code, stock_name, kline_df) 列表。
 
     前置过滤口径（与 select_xxx.py 统一）：
-      - 总市值 100~1000 亿（stock_daily_basic_info_t.total_mv，万元）
+      - 总市值 100~2000 亿（stock_daily_basic_info_t.total_mv，万元）
       - 最新日成交额 ≥ 5 亿（stock_daily_t.amount，千元 → 元后比较）
       - 剔除 ST 股票
       - 取 MAX_KLINES 根前复权 K 线
@@ -575,6 +579,27 @@ def main():
         print_summary(results)
 
 
+def ma5_slope_positive(df) -> bool:
+    """最近 MA5_SLOPE_DAYS 个交易日的 MA5 斜率 > 0（MA5_最新 > MA5_N日前）。"""
+    closes = [float(x) for x in df['close'].tolist()]
+    if len(closes) < 5 + MA5_SLOPE_DAYS:
+        return False
+    ma5_now = sum(closes[-5:]) / 5.0
+    ma5_prev = sum(closes[-5 - MA5_SLOPE_DAYS:-MA5_SLOPE_DAYS]) / 5.0
+    return ma5_now > ma5_prev
+
+
+def ma30_deviation_ok(df) -> bool:
+    """最近交易日收盘价相对 MA30 的偏离 < 10%（|close - MA30| / MA30）。"""
+    closes = [float(x) for x in df['close'].tolist()]
+    if len(closes) < 30:
+        return False
+    ma30 = sum(closes[-30:]) / 30.0
+    if ma30 <= 0:
+        return False
+    return abs(closes[-1] - ma30) / ma30 < MA30_DEVIATION_MAX
+
+
 def run_db_scan(args):
     """数据库扫描主流程：全市场扫描 → 波浪分析 → 结果入库。"""
     frames, target_date = scan_from_db(
@@ -585,11 +610,17 @@ def run_db_scan(args):
 
     print(f"\n🔍 开始波浪分析（共 {len(frames)} 只）...")
     selected_rows = []
-    total, picked = 0, 0
+    total, picked, filtered_ma5, filtered_ma30 = 0, 0, 0, 0
     for i, (ts_code, stock_name, df) in enumerate(frames, 1):
         r = analyze(df, name=f"{stock_name}({ts_code})")
         total += 1
         if r["phase"] in SELECT_PHASES:
+            if not ma5_slope_positive(df):
+                filtered_ma5 += 1
+                continue
+            if not ma30_deviation_ok(df):
+                filtered_ma30 += 1
+                continue
             picked += 1
             selected_rows.append({
                 'ts_code': ts_code,
@@ -606,7 +637,9 @@ def run_db_scan(args):
             if i % 10 == 0:
                 print(f"  [{i}/{len(frames)}] ... 已入选 {picked}")
 
-    print(f"\n📊 扫描完成：共 {total} 只，入选 {picked} 只 "
+    print(f"\n📊 扫描完成：共 {total} 只，入选 {picked} 只，"
+          f"因近{MA5_SLOPE_DAYS}日MA5斜率<=0 淘汰 {filtered_ma5} 只，"
+          f"因|收盘-MA30|/MA30>={MA30_DEVIATION_MAX*100:g}% 淘汰 {filtered_ma30} 只 "
           f"({', '.join(sorted(SELECT_PHASES))})")
 
     if not args.no_db_insert and selected_rows:
