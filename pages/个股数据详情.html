@@ -63,6 +63,8 @@
   thead th .arrow { font-size: 10px; margin-left: 3px; color: rgba(255,255,255,.5); }
   thead th .arrow.active { color: #fff; }
   tbody td { padding: 6px 10px; border-bottom: 1px solid #eee; text-align: right; white-space: nowrap; }
+  tbody td.seq-cell { text-align: center; color: #9aa4b1; font-variant-numeric: tabular-nums; }
+  thead th.seq-col { text-align: center; }
   tbody td:first-child { text-align: left; color: #1a73e8; font-weight: 600; }
   tbody td:nth-child(2) { text-align: left; }
   tbody td.ind-cell { text-align: left; max-width: 260px; white-space: normal;
@@ -229,7 +231,7 @@
   <table id="tbl">
     <thead><tr id="thead"></tr></thead>
     <tbody id="tbody">
-      <tr><td colspan="17" class="empty">输入条件后点查询，或直接点查询加载最新交易日全市场数据</td></tr>
+      <tr><td colspan="18" class="empty">输入条件后点查询，或直接点查询加载最新交易日全市场数据</td></tr>
     </tbody>
   </table>
 </div>
@@ -308,7 +310,7 @@ const pager = document.getElementById('pager');
 
 let allData = [];           // 当前交易日全量数据（后端返回）
 let curDate = '';           // 当前交易日 YYYYMMDD
-let sortBy = 'short_strength_score';
+let sortBy = 'pct_chg';      // 默认按涨跌幅倒序
 let sortDir = 'desc';
 let curPage = 1;
 
@@ -380,7 +382,8 @@ function inRange(v, range) {
 
 // ---------- 表头 ----------
 function renderHead() {
-  thead.innerHTML = '<th class="chk-col" style="width:40px"><input type="checkbox" id="selectAll"></th>'
+  thead.innerHTML = '<th class="seq-col" style="width:52px">序号</th>'
+    + '<th class="chk-col" style="width:40px"><input type="checkbox" id="selectAll"></th>'
     + COLS.map(([k, label, sortable]) => {
     if (!sortable) return `<th>${label}</th>`;
     const active = k === sortBy;
@@ -444,9 +447,10 @@ function renderBody() {
   if (total === 0) {
     tbody.innerHTML = `<tr><td colspan="${KLINE_SUB_COLSPAN}" class="empty">📭 没有符合条件的数据</td></tr>`;
   } else {
-    tbody.innerHTML = pageData.map(r => {
+    tbody.innerHTML = pageData.map((r, idx) => {
       const code = (r.ts_code || '').replace(/'/g, "\\'");
       return '<tr class="stock-row" onclick="openKlineModal(event,this,\'' + code + '\')">'
+      + `<td class="seq-cell">${start + idx + 1}</td>`
       + `<td><input type="checkbox" class="row-cb" data-code="${r.ts_code||''}" data-name="${(r.stock_name||'').replace(/"/g,'&quot;')}" data-date="${r.trade_date||''}"></td>`
       + COLS.map(([k, , , digits, isPct, showPlus]) => {
         let v = r[k];
@@ -484,7 +488,7 @@ function renderPager(total, pages) {
 }
 
 // ---------- 行点击弹出近400日K线浮层 ----------
-const KLINE_SUB_COLSPAN = COLS.length + 1;   // checkbox + 数据列
+const KLINE_SUB_COLSPAN = COLS.length + 2;   // 序号 + checkbox + 数据列
 let _klineCharts = {};                       // code -> echarts 实例
 const klineModal = document.getElementById('klineModal');
 const klineModalBody = document.getElementById('klineModalBody');
@@ -782,13 +786,13 @@ async function doQuery() {
   const dateISO = dateInput.value;
   const date = fromISO(dateISO) || '';  // 空则后端取最新交易日
   showProgress();
-  tbody.innerHTML = '<tr><td colspan="17" class="empty">⏳ 加载中…</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="18" class="empty">⏳ 加载中…</td></tr>';
   try {
     const url = '/api/stock_list' + (date ? '?date=' + encodeURIComponent(date) : '');
     const d = await fetch(url).then(r => r.json());
     if (d.error) {
       msgEl.textContent = d.error;
-      tbody.innerHTML = `<tr><td colspan="17" class="empty">⚠️ ${d.error}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="18" class="empty">⚠️ ${d.error}</td></tr>`;
       return;
     }
     curDate = d.trade_date || date;
@@ -802,7 +806,7 @@ async function doQuery() {
     renderBody();
   } catch (e) {
     msgEl.textContent = '查询失败: ' + e;
-    tbody.innerHTML = `<tr><td colspan="17" class="empty">⚠️ 查询失败: ${e}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="18" class="empty">⚠️ 查询失败: ${e}</td></tr>`;
   } finally {
     hideProgress();
   }
