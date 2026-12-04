@@ -2,21 +2,18 @@
 # -*- coding: utf-8 -*-
 
 """
-选股策略: 高换手率选股策略
+选股策略: 高换手率选股
 
-选股条件：
-1. 读取 stock_daily_t + stock_daily_basic_info_t 最近 20 个交易日数据，按 ts_code + trade_date 关联
-2. 去除最近一个交易日（T日）总市值 total_mv < 80亿的股票
-3. 记最近一个交易日为T日，选出满足以下条件的股票：
-   - T-4~T日（最近5日）有一日涨幅(pct_chg) > 8%，且当日成交额 >= T-19~T-5日（前15日）平均成交额的2倍
-   - T-4~T日平均换手率 turnover_rate_f 满足（按T日总市值分档）：
-     100亿~300亿  → 换手率 > 15%
-     300亿~500亿  → 换手率 > 10%
-     500亿~800亿  → 换手率 > 8%
-     >800亿       → 换手率 > 6%
-   - 最近3个交易日 ma5 > ma30
-4. 全部条件以 STOCK_FILTERS 注册表实现（参考 find_similar_ma5.py）
-5. 选股结果写入 strategy_selected_stock_daily_t 表（便于回测）
+数据源：stock_daily_t + stock_daily_basic_info_t 最近 20 个交易日数据，按 ts_code + trade_date 关联。
+选股条件（需全部满足）：
+1. 有效交易日 ≥ 20 日。
+2. T 日（最近一个交易日）总市值 ≥ 100 亿，且 T 日成交额 > 5 亿。
+3. T-4~T 日（最近 5 日）至少有一日涨幅 pct_chg > 8%，且当日成交额 ≥ T-19~T-5 日平均成交额的 2 倍。
+4. T-4~T 日平均换手率 turnover_rate_f 满足（按 T 日总市值分档）：
+   100亿~300亿 → > 15%；300亿~500亿 → > 10%；500亿~800亿 → > 8%；>800亿 → > 6%。
+5. 最近 3 个交易日 MA5 > MA30。
+全部条件以 STOCK_FILTERS 注册表实现（参考 find_similar_ma5.py）。
+选股结果写入 strategy_selected_stock_daily_t 表（便于回测）。
 """
 
 import os
@@ -28,6 +25,8 @@ import tushare as ts
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from module_mysql_connection import get_mysql_connection, close_connection
 from module_insert_strategy_selected_record import record_selected_stocks
+
+STRATEGY_NAME = '高换手率选股'   # 入库策略名（页面展示与数据库统一使用）
 
 pro = ts.pro_api('228556619d635e28811329f4ecf6c70ae9ab57cc7a4e4d9b3b540ff3')
 
@@ -383,7 +382,7 @@ def main():
 
         # 选股结果入库（便于回测）
         record_selected_stocks(
-            '高换手率选股策略',
+            STRATEGY_NAME,
             [{'ts_code': s['ts_code'], 'selected': 1} for s in selected],
             end_date)
     else:

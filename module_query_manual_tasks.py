@@ -46,8 +46,9 @@ def _dt_str(v):
 def _load_strategy_titles():
     """扫描 select_*.py / find_similar_*.py，建立 脚本文件名 → 策略中文名 映射。
 
-    优先取 STRATEGY_NAME 常量；其次取 record_selected_stocks 首参字面量；
-    最后取模块 docstring 首行（去掉「选股策略:」等前缀）。
+    优先取 STRATEGY_NAME 常量（其次 record_selected_stocks 首参字面量）；
+    再取模块 docstring 中「选股策略: xxx」的名称行；
+    最后取 docstring 首行（去掉「选股策略:」等前缀）。
     """
     global _TITLE_CACHE
     paths = sorted(glob.glob(os.path.join(BASE_DIR, 'select_*.py'))) \
@@ -67,29 +68,37 @@ def _load_strategy_titles():
             mapping[name] = name
             continue
 
-        title = None
+        doc = ast.get_docstring(tree) or ''
+        doc_name = None
+        first_line = None
+        for line in doc.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if first_line is None:
+                first_line = line
+            if _TITLE_PREFIX.match(line):
+                doc_name = _TITLE_PREFIX.sub('', line).strip()
+                break
+
+        fallback = None
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     if (isinstance(target, ast.Name) and target.id == 'STRATEGY_NAME'
                             and isinstance(node.value, ast.Constant)
                             and isinstance(node.value.value, str)):
-                        title = node.value.value
-            if (title is None and isinstance(node, ast.Call)
+                        fallback = node.value.value
+            if (fallback is None and isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
                     and node.func.id == 'record_selected_stocks'
                     and node.args and isinstance(node.args[0], ast.Constant)
                     and isinstance(node.args[0].value, str)):
-                title = node.args[0].value
+                fallback = node.args[0].value
 
-        if not title:
-            doc = ast.get_docstring(tree) or ''
-            for line in doc.splitlines():
-                line = line.strip()
-                if line:
-                    title = _TITLE_PREFIX.sub('', line).strip()
-                    break
-        mapping[name] = title or name
+        if not fallback and first_line:
+            fallback = _TITLE_PREFIX.sub('', first_line).strip()
+        mapping[name] = fallback or doc_name or first_line or name
 
     _TITLE_CACHE = (sig, mapping)
     return mapping

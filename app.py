@@ -2279,9 +2279,23 @@ def _parse_strategy_file(path):
     lines = [ln.rstrip() for ln in doc.splitlines()]
     while lines and not lines[0].strip():
         lines.pop(0)
-    title = _TITLE_PREFIX.sub('', _TITLE_FILE_SUFFIX.sub('', lines[0])).strip() if lines else filename
-    # 标题行之后的全部内容作为展开区文案（含选股条件、输出约定等）
-    body = '\n'.join(lines[1:]).strip()
+    # 策略显示名：以脚本中的 STRATEGY_NAME 常量为准（未定义时退回入库函数字面量），
+    # 仍没有时才取注释中的「选股策略: xxx」行或 docstring 首行
+    title_idx = -1
+    title = strategy_name or ''
+    if not title:
+        for i, ln in enumerate(lines):
+            if _TITLE_PREFIX.match(ln.strip()):
+                title = _TITLE_PREFIX.sub('', ln.strip()).strip()
+                title_idx = i
+                break
+    if not title and lines:
+        title = _TITLE_PREFIX.sub('', _TITLE_FILE_SUFFIX.sub('', lines[0])).strip()
+        title_idx = 0
+    if not title:
+        title = filename
+    # 「选股策略」行之外的其余内容作为展开区文案（含选股条件、输出约定等）
+    body = '\n'.join(ln for i, ln in enumerate(lines) if i != title_idx).strip()
     return {
         'file': filename,
         'strategy': strategy_name,
@@ -3552,6 +3566,120 @@ def _to_trend_lines(value):
     return out
 
 
+# 均线斜率线支持的均线类型
+_SLOPE_LINE_TYPES = ('ma5', 'ma10', 'ma20', 'ma30', 'ma60')
+
+
+def _parse_slope_lines(value):
+    """TEXT(JSON) → 均线斜率线列表。
+
+    兼容 {"data":[{line_type,start_date,end_date,slope}]} 与直接数组两种格式，
+    NULL/空/非法值返回空数组。
+    """
+    if not value:
+        return []
+    try:
+        obj = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    arr = obj.get('data') if isinstance(obj, dict) else obj
+    if not isinstance(arr, list):
+        return []
+    out = []
+    for item in arr[:50]:
+        if not isinstance(item, dict):
+            continue
+        lt = str(item.get('line_type') or '').strip().lower()
+        sd = str(item.get('start_date') or '').strip()
+        ed = str(item.get('end_date') or '').strip()
+        if lt not in _SLOPE_LINE_TYPES:
+            continue
+        try:
+            datetime.strptime(sd, '%Y-%m-%d')
+            datetime.strptime(ed, '%Y-%m-%d')
+            slope = float(item.get('slope'))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(slope):
+            continue
+        out.append({'line_type': lt, 'start_date': sd, 'end_date': ed,
+                    'slope': round(slope, 6)})
+    return out
+
+
+def _to_slope_lines(value):
+    """请求体中的均线斜率线 → 规范化列表（非法值抛 ValueError）。"""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 50:
+        raise ValueError('slope_lines 须为不超过 50 个元素的数组')
+    out = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError('slope_lines 元素须为 {line_type,start_date,end_date,slope}')
+        lt = str(item.get('line_type') or '').strip().lower()
+        if lt not in _SLOPE_LINE_TYPES:
+            raise ValueError('line_type 须为 ma5/ma10/ma20/ma30/ma60')
+        sd = str(item.get('start_date') or '').strip()
+        ed = str(item.get('end_date') or '').strip()
+        try:
+            datetime.strptime(sd, '%Y-%m-%d')
+            datetime.strptime(ed, '%Y-%m-%d')
+        except ValueError:
+            raise ValueError('斜率线日期须为 YYYY-MM-DD')
+        if ed <= sd:
+            raise ValueError('斜率线终点日期须晚于起点日期')
+        try:
+            slope = float(item.get('slope'))
+        except (TypeError, ValueError):
+            raise ValueError('slope 须为数字')
+        if not math.isfinite(slope):
+            raise ValueError('slope 须为有限数字')
+        out.append({'line_type': lt, 'start_date': sd, 'end_date': ed,
+                    'slope': round(slope, 6)})
+    return out
+
+
+def _save_line_fields(table, ts_code, data):
+    """按请求体中出现的字段增量写入压力/支撑/趋势/斜率线。
+
+    table 仅允许内部常量（stock_line_t / etf_line_t）；
+    请求体未携带的字段保持数据库原值，避免不同入口互相清空。
+    数据库连接失败抛 RuntimeError，字段非法抛 ValueError。
+    """
+    fields = {}
+    if 'resistance' in data:
+        fields['resistance_levels'] = json.dumps(
+            _to_sr_levels(data.get('resistance')), separators=(',', ':'))
+    if 'support' in data:
+        fields['support_levels'] = json.dumps(
+            _to_sr_levels(data.get('support')), separators=(',', ':'))
+    if 'trend_lines' in data:
+        fields['trend_lines'] = json.dumps(
+            _to_trend_lines(data.get('trend_lines')), separators=(',', ':'))
+    if 'slope_lines' in data:
+        fields['slope_lines'] = json.dumps(
+            {'data': _to_slope_lines(data.get('slope_lines'))}, separators=(',', ':'))
+    if not fields:
+        return
+    conn = get_mysql_connection()
+    if not conn:
+        raise RuntimeError('数据库连接失败')
+    try:
+        with conn.cursor() as cur:
+            cols = ['ts_code'] + list(fields.keys())
+            sql = "INSERT INTO %s (%s) VALUES (%s) ON DUPLICATE KEY UPDATE %s" % (
+                table,
+                ', '.join(cols),
+                ', '.join(['%s'] * len(cols)),
+                ', '.join('%s = VALUES(%s)' % (c, c) for c in fields.keys()),
+            )
+            cur.execute(sql, [ts_code] + list(fields.values()))
+            conn.commit()
+    finally:
+        close_connection(conn)
+
+
 # 可叠加到个股K线上的指数 MA5（key → (ts_code, 名称)）
 _INDEX_MA5_MAP = {
     'szzs': ('000001.SH', '上证指数'),
@@ -3607,10 +3735,11 @@ def api_get_stock_sr_levels():
 
     ts_code = _resolve_sr_ts_code(code)
     if not ts_code:
-        return jsonify({'ok': True, 'resistance': [], 'support': [], 'trend_lines': []})
+        return jsonify({'ok': True, 'resistance': [], 'support': [],
+                        'trend_lines': [], 'slope_lines': []})
 
     rows = query_db("""
-        SELECT resistance_levels, support_levels, trend_lines
+        SELECT resistance_levels, support_levels, trend_lines, slope_lines
         FROM stock_line_t
         WHERE ts_code = %s
         LIMIT 1
@@ -3618,7 +3747,8 @@ def api_get_stock_sr_levels():
     if rows is None:
         return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     if not rows:
-        return jsonify({'ok': True, 'resistance': [], 'support': [], 'trend_lines': []})
+        return jsonify({'ok': True, 'resistance': [], 'support': [],
+                        'trend_lines': [], 'slope_lines': []})
 
     row = rows[0]
     return jsonify({
@@ -3626,68 +3756,48 @@ def api_get_stock_sr_levels():
         'resistance': _parse_sr_levels(row['resistance_levels']),
         'support': _parse_sr_levels(row['support_levels']),
         'trend_lines': _parse_trend_lines(row['trend_lines']),
+        'slope_lines': _parse_slope_lines(row['slope_lines']),
     })
 
 
 @app.route('/api/stock_sr_levels', methods=['POST'])
 def api_save_stock_sr_levels():
-    """保存用户调整后的压力位、支撑位与趋势线到 stock_line_t（按股票代码唯一）。"""
+    """保存用户调整后的压力位、支撑位、趋势线与均线斜率线到 stock_line_t（按股票代码唯一）。"""
     data = request.get_json(silent=True) or {}
     code = _normalize_sr_code(data.get('code'))
     if not code:
         return jsonify({'ok': False, 'error': 'code 必填且须为 6 位数字'}), 400
-
-    try:
-        resistance = _to_sr_levels(data.get('resistance'))
-        support = _to_sr_levels(data.get('support'))
-        trend_lines = _to_trend_lines(data.get('trend_lines'))
-    except (TypeError, ValueError) as e:
-        return jsonify({'ok': False, 'error': str(e)}), 400
 
     ts_code = _resolve_sr_ts_code(code)
     if not ts_code:
         app.logger.warning('stock_sr_levels: 未找到 %s 的行情行，跳过保存', code)
         return jsonify({'ok': True})
 
-    conn = get_mysql_connection()
-    if not conn:
-        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     try:
-        with conn.cursor() as cur:
-            cur.execute("""
-                INSERT INTO stock_line_t (ts_code, resistance_levels, support_levels, trend_lines)
-                VALUES (%s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    resistance_levels = VALUES(resistance_levels),
-                    support_levels = VALUES(support_levels),
-                    trend_lines = VALUES(trend_lines)
-            """, (
-                ts_code,
-                json.dumps(resistance, separators=(',', ':')),
-                json.dumps(support, separators=(',', ':')),
-                json.dumps(trend_lines, separators=(',', ':')),
-            ))
-            conn.commit()
-        return jsonify({'ok': True})
+        _save_line_fields('stock_line_t', ts_code, data)
+    except (TypeError, ValueError) as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+    except RuntimeError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
     except Exception as e:
         app.logger.warning('stock_sr_levels 保存失败: %s', e)
         return jsonify({'ok': False, 'error': str(e)}), 500
-    finally:
-        close_connection(conn)
+    return jsonify({'ok': True})
 
 
 @app.route('/api/etf_line_levels')
 def api_get_etf_line_levels():
-    """读取某只 ETF 保存在 etf_line_t 中的压力位/支撑位/趋势线。"""
+    """读取某只 ETF 保存在 etf_line_t 中的压力位/支撑位/趋势线/均线斜率线。"""
     code = _normalize_sr_code(request.args.get('code'))
     if not code:
         return jsonify({'ok': False, 'error': 'code 必填且须为 6 位数字'}), 400
     ts_code = _resolve_etf_ts_code(code)
     if not ts_code:
-        return jsonify({'ok': True, 'resistance': [], 'support': [], 'trend_lines': []})
+        return jsonify({'ok': True, 'resistance': [], 'support': [],
+                        'trend_lines': [], 'slope_lines': []})
 
     rows = query_db("""
-        SELECT resistance_levels, support_levels, trend_lines
+        SELECT resistance_levels, support_levels, trend_lines, slope_lines
         FROM etf_line_t
         WHERE ts_code = %s
         LIMIT 1
@@ -3695,7 +3805,8 @@ def api_get_etf_line_levels():
     if rows is None:
         return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     if not rows:
-        return jsonify({'ok': True, 'resistance': [], 'support': [], 'trend_lines': []})
+        return jsonify({'ok': True, 'resistance': [], 'support': [],
+                        'trend_lines': [], 'slope_lines': []})
 
     row = rows[0]
     return jsonify({
@@ -3703,54 +3814,33 @@ def api_get_etf_line_levels():
         'resistance': _parse_sr_levels(row['resistance_levels']),
         'support': _parse_sr_levels(row['support_levels']),
         'trend_lines': _parse_trend_lines(row['trend_lines']),
+        'slope_lines': _parse_slope_lines(row['slope_lines']),
     })
 
 
 @app.route('/api/etf_line_levels', methods=['POST'])
 def api_save_etf_line_levels():
-    """保存用户调整后的 ETF 压力位、支撑位与趋势线到 etf_line_t（按 ETF 代码唯一）。"""
+    """保存用户调整后的 ETF 压力位、支撑位、趋势线与均线斜率线到 etf_line_t。"""
     data = request.get_json(silent=True) or {}
     code = _normalize_sr_code(data.get('code'))
     if not code:
         return jsonify({'ok': False, 'error': 'code 必填且须为 6 位数字'}), 400
-
-    try:
-        resistance = _to_sr_levels(data.get('resistance'))
-        support = _to_sr_levels(data.get('support'))
-        trend_lines = _to_trend_lines(data.get('trend_lines'))
-    except (TypeError, ValueError) as e:
-        return jsonify({'ok': False, 'error': str(e)}), 400
 
     ts_code = _resolve_etf_ts_code(code)
     if not ts_code:
         app.logger.warning('etf_line_levels: 未找到 %s 的 ETF 基础信息，跳过保存', code)
         return jsonify({'ok': True})
 
-    conn = get_mysql_connection()
-    if not conn:
-        return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     try:
-        with conn.cursor() as cur:
-            cur.execute("""
-                INSERT INTO etf_line_t (ts_code, resistance_levels, support_levels, trend_lines)
-                VALUES (%s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    resistance_levels = VALUES(resistance_levels),
-                    support_levels = VALUES(support_levels),
-                    trend_lines = VALUES(trend_lines)
-            """, (
-                ts_code,
-                json.dumps(resistance, separators=(',', ':')),
-                json.dumps(support, separators=(',', ':')),
-                json.dumps(trend_lines, separators=(',', ':')),
-            ))
-            conn.commit()
-        return jsonify({'ok': True})
+        _save_line_fields('etf_line_t', ts_code, data)
+    except (TypeError, ValueError) as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+    except RuntimeError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
     except Exception as e:
         app.logger.warning('etf_line_levels 保存失败: %s', e)
         return jsonify({'ok': False, 'error': str(e)}), 500
-    finally:
-        close_connection(conn)
+    return jsonify({'ok': True})
 
 
 @app.route('/api/selected_stocks')

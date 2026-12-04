@@ -2,21 +2,22 @@
 # -*- coding: utf-8 -*-
 
 """
-选股策略: 二浪日线选股策略
+选股策略: 2浪日线选股
 
 识别「第一波放量上涨 → 缩量回调 → 再次启动」的二浪结构。
-选股条件：
-1. 第一波涨幅（波段末日收盘价相对首日收盘价）> 15%
-2. 回调至少 2 个交易日，且回调期间收盘价未有效跌破 MA30
-   （允许 10% 误差，即收盘价不低于当日 MA30 × 0.9）
-3. 缩量回调：调整期间平均成交额萎缩至放量上涨阶段平均成交额的 60% 以下
-   （放量上涨阶段指成交额超过整个上涨期平均成交额 1.5 倍的交易日）
-4. 最近一个交易日涨幅 > 5%，或最近 3 个交易日内 turning_point 出现「波谷」
-5. 最近一个交易日总市值 total_mv（万元）> 2亿（20,000 万元）
-6. 最近一个交易日成交额 amount × 1000 > 5亿
+选股条件（STOCK_FILTERS 注册表逐条过滤，需全部满足）：
+1. 流通市值 circ_mv ≥ 100 亿；参与计算的有效交易日 ≥ 45 日。
+2. 近 40 个交易日（WAVE_WINDOW）存在有效二浪结构：
+   第一波 ≥ 10 个交易日（MIN_FIRST_WAVE_DAYS），回调 ≥ 5 个交易日（MIN_ADJUST_DAYS）。
+3. 第一波涨幅（波段末日收盘价相对首日收盘价）≥ 15%。
+4. 回调期间收盘价未有效跌破 MA30（允许 10% 误差，即收盘价 ≥ 当日 MA30 × 0.9）。
+5. 缩量回调：调整期平均成交额萎缩至放量上涨阶段平均成交额的 60% 以下
+   （放量上涨阶段指成交额超过整个上涨期平均成交额 1.5 倍的交易日）。
+6. 启动信号：最近一个交易日涨幅 ≥ 5%，或最近 3 个交易日内出现「波谷」。
+7. 最近一个交易日总市值 total_mv ≥ 100 亿（1,000,000 万元）。
+8. 最近一个交易日成交额 amount × 1000 > 5 亿。
 （短线强弱得分条件已整体移除，无其他附加条件）
 
-基础门槛：流通市值 circ_mv ≥ 50亿、有效交易日数据 ≥ 45 日。
 过滤条件采用 STOCK_FILTERS 注册表方式，新增条件只需追加一个过滤函数与一行注册。
 
 选股结果写入 strategy_selected_stock_daily_t 表（便于回测）。
@@ -29,6 +30,9 @@ from datetime import datetime, timedelta
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from module_mysql_connection import get_mysql_connection, close_connection
 from module_insert_strategy_selected_record import record_selected_stocks
+
+
+STRATEGY_NAME='2浪日线选股'
 
 
 def get_target_date():
@@ -383,7 +387,7 @@ def main():
         # 选股结果入库（便于回测）
         selection_date = max(r['trade_date'] for r in data)
         record_selected_stocks(
-            '二浪日线选股策略',
+            STRATEGY_NAME,
             [{'ts_code': s['ts_code'], 'selected': 1} for s in selected_stocks],
             selection_date)
 

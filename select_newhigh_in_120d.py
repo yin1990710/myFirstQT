@@ -2,16 +2,17 @@
 # -*- coding: utf-8 -*-
 
 """
-选股策略: 120日区间新高选股策略
+选股策略: 120日新高选股策略
 
-从 stock_daily_t 表查出最近 120 天股票交易数据，从 stock_info_t 表查询股票基本信息，
-通过 ts_code 关联，选出符合以下条件的股票：
-
-1. 最近1个交易日收盘价（close），超过最近120天（不含最近一天）的最高收盘价（close）。
-2. 最近1个交易日的涨幅（(close-前一日收盘价)/前一日收盘价）超过5%。
-3. 前119日收盘价不含0值（脏数据保护）。
-4. 前119日区间振幅（最高收盘-最低收盘）/最低收盘 ≤ 30%。
-5. 最近1个交易日成交额 amount × 1000 > 5亿。
+从 stock_daily_t 表查出最近 120 天股票交易数据，从 stock_daily_basic_info_t 表查询总市值，
+通过 ts_code + trade_date 关联，选出同时满足以下条件的股票：
+1. 有效交易日 ≥ 120 日（NEWHIGH_WINDOW）。
+2. 最新日总市值 ≥ 100 亿。
+3. 前 119 日收盘价不含 0 值（脏数据保护）。
+4. 前 119 日区间振幅（最高收盘 - 最低收盘）/ 最低收盘 ≤ 30%。
+5. 最近 1 个交易日收盘价超过前 119 日最高收盘价（创 120 日新高）。
+6. 最近 1 个交易日涨幅（(close - 前一日收盘价) / 前一日收盘价）> 5%。
+7. 最近 1 个交易日成交额 amount × 1000 > 5 亿。
 
 过滤条件采用 STOCK_FILTERS 注册表方式（参考 find_similar_ma5.py），
 新增条件只需追加一个 _filter_xxx 函数与一行注册；apply_filters 统一执行并返回未通过原因。
@@ -24,6 +25,8 @@ from datetime import datetime, timedelta
 
 from module_mysql_connection import get_mysql_connection, close_connection
 from module_insert_strategy_selected_record import record_selected_stocks
+
+STRATEGY_NAME = '120日新高选股策略'   # 入库策略名（页面展示与数据库统一使用）
 
 
 def get_date_170_days_ago() -> str:
@@ -281,7 +284,7 @@ def main():
     # 步骤4: 选股结果入库（便于回测）
     if results:
         record_selected_stocks(
-            '120日区间新高选股策略',
+            STRATEGY_NAME,
             [{'ts_code': r['ts_code'], 'selected': 1} for r in results],
             str(df['trade_date'].max()))
 

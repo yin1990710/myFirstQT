@@ -10,7 +10,7 @@
 
 用法：
   from backtest_scanner import scan_strategy
-  records = scan_strategy('120日区间新高选股策略', '20260201', '20260331')
+  records = scan_strategy('120日新高选股策略', '20260201', '20260331')
   # → [{'ts_code': '000001.SZ', 'stock_name': '平安银行', 'trade_date': '20260205', ...}, ...]
 """
 
@@ -33,47 +33,47 @@ from module_mysql_connection import get_mysql_connection, close_connection
 # 每个策略 analyze 函数输入 list[dict]（DB 行记录），输出 list[dict]（含 ts_code, stock_name）
 # ===============================================================
 STRATEGY_REGISTRY = {
-    '120日区间新高选股策略': {
+    '120日新高选股策略': {
         'module': 'select_newhigh_in_120d',
         'analyze': 'analyze_newhigh_stocks',
         'min_lookback': 170,
         'type': 'df',   # 输入 DataFrame
-        'label': '120日区间新高选股策略',
+        'label': '120日新高选股策略',
     },
-    '当日涨停选股策略': {
+    '放量涨停回调选股': {
         'module': 'select_limitup_1d',
         'analyze': 'analyze_stocks',
         'min_lookback': 5,
         'type': 'list',  # 输入 list[dict]
-        'label': '当日涨停选股策略',
+        'label': '放量涨停回调选股',
     },
-    '底部反弹选股策略': {
+    '底部反弹选股': {
         'module': 'select_bottom_bounce',
         'analyze': 'analyze_stocks',
         'min_lookback': 170,
         'type': 'list',
-        'label': '底部反弹选股策略',
+        'label': '底部反弹选股',
     },
-    '二浪日线选股策略': {
+    '2浪日线选股': {
         'module': 'select_2wave_daily',
         'analyze': 'analyze_stocks',
         'min_lookback': 170,
         'type': 'list',
-        'label': '二浪日线选股策略',
+        'label': '2浪日线选股',
     },
-    '高换手率选股策略': {
+    '高换手率选股': {
         'module': 'select_high_exchange',
         'analyze': 'analyze_stocks',
         'min_lookback': 60,
         'type': 'list',
-        'label': '高换手率选股策略',
+        'label': '高换手率选股',
     },
-    'V形反转选股策略': {
+    'V形反转选股': {
         'module': 'select_v_reverse',
         'analyze': 'analyze_stocks',
         'min_lookback': 250,
         'type': 'list',
-        'label': 'V形反转选股策略',
+        'label': 'V形反转选股',
     },
 }
 
@@ -313,7 +313,7 @@ def available_strategies():
 if __name__ == '__main__':
     import argparse
     ap = argparse.ArgumentParser(description='策略回测扫描器')
-    ap.add_argument('--strategy', required=True, help='策略名，如 "120日区间新高选股策略"')
+    ap.add_argument('--strategy', required=True, help='策略名，如 "120日新高选股策略"')
     ap.add_argument('--start', required=True, help='起始日期 YYYYMMDD')
     ap.add_argument('--end', required=True, help='结束日期 YYYYMMDD')
     ap.add_argument('--list', action='store_true', help='列出已注册策略')

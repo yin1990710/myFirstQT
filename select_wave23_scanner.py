@@ -1,8 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
+选股策略: 波浪理论2浪末/3浪初
+
 wave23_scanner.py — 波浪理论 2浪末 / 3浪初 识别器
 ====================================================
+
+选股条件（scan_db 入库，需全部满足）：
+1. 数据：前复权日线取最近 60~120 根（不足 60 根不参与识别）。
+2. 基础门槛：最新日总市值 100 亿 ~ 2000 亿；最新日成交额 > 5 亿；剔除 ST。
+3. 结构：1 浪涨幅 ≥ 15%，2 浪回撤处于 0.382~0.786 且不跌破 P0。
+4. 2 浪末综合评分 ≥ 65 分（价位/时间/量能/均线/MACD/KDJ）。
+5. 入选状态（phase）：WAVE2_OBSERVE、WAVE2_END_SIGNAL、WAVE3_EARLY。
+6. 排除：收盘跌破 P0（INVALID）、近 5 日曾收于 T1 上方但已跌回（FAILED_BREAKOUT）。
+7. 选股结果写入 strategy_selected_stock_daily_t（策略名取 STRATEGY_NAME）。
 
 依据框架（左侧圈区、右侧触发）：
   ① 波浪走势：1浪(低点P0→高点T1，涨幅≥阈值) → 2浪回调(回撤0.382~0.786，不破P0)
@@ -48,9 +59,9 @@ if _HERE not in sys.path:
 from module_mysql_connection import get_mysql_connection, close_connection
 from module_insert_strategy_selected_record import record_selected_stocks
 
-STRATEGY_NAME = "wave23"           # 入库策略名
+STRATEGY_NAME = "波浪理论2浪末/3浪初"   # 入库策略名（与 docstring 中的「选股策略」一致）
 MIN_KLINES    = 60                 # 最少 K 线根数（波浪识别要求）
-MAX_KLINES    = 120                # 最多取最近 N 根（前复权）
+MAX_KLINES    = 120                # 最 多取最近 N 根（前复权）
 MIN_TOTAL_MV_WAN  = 1_000_000      # 总市值下限 100 亿（单位：万元）
 MAX_TOTAL_MV_WAN  = 20_000_000     # 总市值上限 2000 亿（单位：万元）
 MIN_AMOUNT_YI     = 5.0            # 最新日成交额下限（亿元；stock_daily_t.amount 单位千元）

@@ -1167,6 +1167,144 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
       ]
     });
   };
+  // ---- 均线斜率线（+测斜率） ----
+  // 支持 ma5/ma10/ma20/ma30/ma60，可保存多段；点击图中斜线可删除
+  const SLOPE_TYPES = ['ma5', 'ma10', 'ma20', 'ma30', 'ma60'];
+  const maCache = { 5: ma5, 30: ma30 };
+  function maOf(type) {
+    const period = parseInt(String(type || '').toLowerCase().replace(/^ma/, ''), 10);
+    if (!period || period < 1) return null;
+    if (!maCache[period]) maCache[period] = calcMA(period);
+    return maCache[period];
+  }
+  let slopeLines = [];
+  function normalizeSlopeLine(x) {
+    if (!x || typeof x !== 'object') return null;
+    const lt = String(x.line_type || '').toLowerCase();
+    if (SLOPE_TYPES.indexOf(lt) < 0) return null;
+    const sd = String(x.start_date || ''), ed = String(x.end_date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sd) || !/^\d{4}-\d{2}-\d{2}$/.test(ed) || ed <= sd) return null;
+    const slope = Number(x.slope);
+    if (!isFinite(slope)) return null;
+    return { line_type: lt, start_date: sd, end_date: ed, slope: +slope.toFixed(6) };
+  }
+  // 斜率线绘图数据：起止交易日的均线值
+  function slopeSeriesData() {
+    const data = [];
+    slopeLines.forEach(function (l, idx) {
+      const i1 = dates.indexOf(l.start_date), i2 = dates.indexOf(l.end_date);
+      if (i1 < 0 || i2 < 0 || i2 <= i1) return;
+      const arr = maOf(l.line_type);
+      if (!arr) return;
+      const v1 = arr[i1], v2 = arr[i2];
+      if (v1 == null || v2 == null) return;
+      data.push({
+        value: [i1, v1, i2, v2],
+        lineIndex: idx,
+        labelTxt: l.line_type.toUpperCase() + ' 斜率 ' + ((v2 - v1) / (i2 - i1)).toFixed(4)
+      });
+    });
+    return data;
+  }
+  function renderSlopeLines() {
+    if (chart.isDisposed && chart.isDisposed()) return;
+    chart.setOption({
+      series: [{
+        id: 'slope-lines', name: '均线斜率', type: 'custom', z: 4,
+        xAxisIndex: 0, yAxisIndex: 0,
+        data: slopeSeriesData(),
+        renderItem: function (params, api) {
+          const v = params.value || [];
+          const p1 = api.coord([v[0], v[1]]);
+          const p2 = api.coord([v[2], v[3]]);
+          const mid = [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2];
+          return {
+            type: 'group',
+            children: [
+              { type: 'line',
+                shape: { x1: p1[0], y1: p1[1], x2: p2[0], y2: p2[1] },
+                style: { stroke: '#f59e0b', lineWidth: 1.6, fill: 'none',
+                         lineDash: [5, 3] } },
+              { type: 'circle', shape: { cx: p1[0], cy: p1[1], r: 2.5 },
+                style: { fill: '#f59e0b' } },
+              { type: 'circle', shape: { cx: p2[0], cy: p2[1], r: 2.5 },
+                style: { fill: '#f59e0b' } },
+              { type: 'text',
+                style: { text: (params.data && params.data.labelTxt) || '',
+                         x: mid[0], y: mid[1] - 6, fill: '#f5c542', fontSize: 10,
+                         textAlign: 'center', textVerticalAlign: 'bottom' } }
+            ]
+          };
+        }
+      }]
+    });
+  }
+  function saveSlopeLines() {
+    const ctx = chart.__slopeCtx;
+    if (!ctx || !ctx.code || !ctx.lineApi) return;
+    fetch(ctx.lineApi, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: ctx.code, slope_lines: slopeLines })
+    }).then(function (r) { if (!r.ok) console.warn('[slope-lines] 保存失败 HTTP ' + r.status); })
+      .catch(function (err) { console.warn('[slope-lines] 保存失败', err); });
+  }
+  function notifySlopeChange() {
+    if (typeof chart.__onSlopeChange === 'function') chart.__onSlopeChange();
+  }
+  chart.__slopeLines = function () {
+    return slopeLines.map(function (l) {
+      return { line_type: l.line_type, start_date: l.start_date,
+               end_date: l.end_date, slope: l.slope };
+    });
+  };
+  // 设置斜率线（加载数据库数据时调用；ctx 提供保存接口与代码）
+  chart.__setSlopeLines = function (list, ctx) {
+    if (ctx) chart.__slopeCtx = ctx;
+    slopeLines = (Array.isArray(list) ? list : []).map(normalizeSlopeLine).filter(Boolean);
+    renderSlopeLines();
+    notifySlopeChange();
+  };
+  // 计算某均线在起止交易日之间的每日斜率
+  chart.__calcSlope = function (type, sd, ed) {
+    const arr = maOf(type);
+    if (!arr) return null;
+    const i1 = dates.indexOf(sd), i2 = dates.indexOf(ed);
+    if (i1 < 0 || i2 < 0 || i2 <= i1) return null;
+    const v1 = arr[i1], v2 = arr[i2];
+    if (v1 == null || v2 == null) return null;
+    return { slope: (v2 - v1) / (i2 - i1), start_value: v1, end_value: v2, days: i2 - i1 };
+  };
+  chart.__addSlopeLine = function (line) {
+    const n = normalizeSlopeLine(line);
+    if (!n) return false;
+    const dup = slopeLines.some(function (l) {
+      return l.line_type === n.line_type && l.start_date === n.start_date &&
+             l.end_date === n.end_date;
+    });
+    if (dup) return false;
+    slopeLines.push(n);
+    renderSlopeLines();
+    saveSlopeLines();
+    notifySlopeChange();
+    return true;
+  };
+  chart.__deleteSlopeLine = function (idx) {
+    if (idx < 0 || idx >= slopeLines.length) return;
+    slopeLines.splice(idx, 1);
+    renderSlopeLines();
+    saveSlopeLines();
+    notifySlopeChange();
+  };
+  // 点击图中斜率线：确认后删除
+  chart.on('click', function (p) {
+    if (!p || p.dataIndex == null) return;
+    if (p.seriesId !== 'slope-lines' && p.seriesName !== '均线斜率') return;
+    const idx = (p.data && typeof p.data.lineIndex === 'number') ? p.data.lineIndex : -1;
+    if (idx < 0) return;
+    if (window.confirm('删除这条均线斜率线？')) chart.__deleteSlopeLine(idx);
+  });
+
   container._echart = chart;
   container._resizeHandler = resizeHandler;
 }
@@ -1226,6 +1364,122 @@ function renderTitle(el, name, code, industry) {
     '<span class="km-ind-panel-tags">' + tags + '</span>';
 }
 
+// ---- 均线斜率测量卡片（+测斜率，全站统一） ----
+var SLOPE_STYLE_ID = 'kline-slope-style';
+function ensureSlopeStyle() {
+  if (document.getElementById(SLOPE_STYLE_ID)) return;
+  var st = document.createElement('style');
+  st.id = SLOPE_STYLE_ID;
+  st.textContent =
+    '.kslope-card{position:absolute;top:10px;right:14px;z-index:20;width:322px;' +
+    'box-sizing:border-box;padding:10px 12px;border-radius:8px;' +
+    'background:#151b23;border:1px solid #2f3a48;color:#d6dee8;font-size:12px;' +
+    'box-shadow:0 8px 24px rgba(0,0,0,.55);}' +
+    '.kslope-card .ksl-head{display:flex;align-items:center;justify-content:space-between;' +
+    'margin-bottom:8px;font-size:13px;font-weight:600;color:#fff;}' +
+    '.kslope-card .ksl-close{background:none;border:none;color:#9aa4b2;font-size:18px;' +
+    'line-height:1;cursor:pointer;padding:0 2px;}' +
+    '.kslope-card .ksl-close:hover{color:#fff;}' +
+    '.kslope-card .ksl-row{display:flex;align-items:center;gap:6px;margin:6px 0;}' +
+    '.kslope-card .ksl-row label{color:#8b96a6;white-space:nowrap;}' +
+    '.kslope-card select,.kslope-card input[type=date]{background:#0f141a;' +
+    'border:1px solid #33404f;border-radius:4px;color:#d6dee8;font-size:12px;' +
+    'padding:3px 6px;min-width:0;}' +
+    '.kslope-card .ksl-start,.kslope-card .ksl-end{flex:1;}' +
+    '.kslope-card .ksl-actions{display:flex;align-items:center;justify-content:space-between;' +
+    'margin-top:8px;}' +
+    '.kslope-card .ksl-ok{background:#1a73e8;border:none;color:#fff;border-radius:4px;' +
+    'padding:4px 14px;cursor:pointer;font-size:12px;}' +
+    '.kslope-card .ksl-ok:hover{background:#2b82f6;}' +
+    '.kslope-card .ksl-tip{color:#7c8796;font-size:11px;}' +
+    '.kslope-card .ksl-list{margin-top:8px;border-top:1px solid #26303c;' +
+    'padding-top:6px;max-height:150px;overflow:auto;}' +
+    '.kslope-card .ksl-item{display:flex;align-items:center;justify-content:space-between;' +
+    'gap:6px;padding:3px 0;border-bottom:1px dashed #222b36;font-size:11px;}' +
+    '.kslope-card .ksl-del{background:none;border:none;color:#e11d48;cursor:pointer;' +
+    'font-size:11px;padding:0 2px;}' +
+    '.kslope-card .ksl-del:hover{color:#ff6b81;}' +
+    '.kslope-card .ksl-empty{color:#7c8796;font-size:11px;padding:4px 0;}';
+  document.head.appendChild(st);
+}
+
+// 打开均线斜率测量卡片：host 为图表容器（.kline-modal-body），
+// chart 为 KlineChart.render 返回的 ECharts 实例（容器 _echart）。
+function openSlopeEditor(opts) {
+  opts = opts || {};
+  var host = opts.host, chart = opts.chart;
+  if (!host || !chart || !chart.__addSlopeLine) return;
+  ensureSlopeStyle();
+  var old = host.querySelector('.kslope-card');
+  if (old && old.parentNode) old.parentNode.removeChild(old);
+
+  var dates = ((chart.__rows || []).map(function (r) { return r.date; }));
+  var first = dates.length ? dates[0] : '';
+  var last = dates.length ? dates[dates.length - 1] : '';
+  var startDef = dates.length ? dates[Math.max(0, dates.length - 31)] : '';
+
+  var card = document.createElement('div');
+  card.className = 'kslope-card';
+  card.innerHTML =
+    '<div class="ksl-head"><span>均线斜率</span>' +
+    '<button type="button" class="ksl-close" title="关闭">×</button></div>' +
+    '<div class="ksl-row"><label>均线</label>' +
+    '<select class="ksl-type">' +
+      '<option value="ma5">MA5</option><option value="ma10">MA10</option>' +
+      '<option value="ma20">MA20</option><option value="ma30">MA30</option>' +
+      '<option value="ma60">MA60</option></select></div>' +
+    '<div class="ksl-row"><label>区间</label>' +
+    '<input type="date" class="ksl-start" value="' + startDef + '" min="' + first + '" max="' + last + '">' +
+    '<span>~</span>' +
+    '<input type="date" class="ksl-end" value="' + last + '" min="' + first + '" max="' + last + '">' +
+    '</div>' +
+    '<div class="ksl-actions"><button type="button" class="ksl-ok">确定</button>' +
+    '<span class="ksl-tip">点击图中斜线可删除</span></div>' +
+    '<div class="ksl-list"></div>';
+  host.appendChild(card);
+
+  var listEl = card.querySelector('.ksl-list');
+  function refreshList() {
+    var lines = chart.__slopeLines ? chart.__slopeLines() : [];
+    if (!lines.length) {
+      listEl.innerHTML = '<div class="ksl-empty">暂无斜率线</div>';
+      return;
+    }
+    listEl.innerHTML = lines.map(function (l, i) {
+      return '<div class="ksl-item"><span>' + l.line_type.toUpperCase() + '　' +
+        l.start_date + ' ~ ' + l.end_date + '　斜率 ' +
+        Number(l.slope).toFixed(4) + '</span>' +
+        '<button type="button" class="ksl-del" data-i="' + i + '">删除</button></div>';
+    }).join('');
+    listEl.querySelectorAll('.ksl-del').forEach(function (b) {
+      b.addEventListener('click', function () {
+        chart.__deleteSlopeLine(Number(b.getAttribute('data-i')));
+        refreshList();
+      });
+    });
+  }
+  function closeEditor() {
+    if (chart.__onSlopeChange === refreshList) chart.__onSlopeChange = null;
+    if (card.parentNode) card.parentNode.removeChild(card);
+  }
+  card.querySelector('.ksl-close').addEventListener('click', closeEditor);
+  card.querySelector('.ksl-ok').addEventListener('click', function () {
+    var type = card.querySelector('.ksl-type').value;
+    var sd = card.querySelector('.ksl-start').value;
+    var ed = card.querySelector('.ksl-end').value;
+    if (!sd || !ed) { alert('请选择起点和终点日期'); return; }
+    if (ed <= sd) { alert('终点日期须晚于起点日期'); return; }
+    var res = chart.__calcSlope ? chart.__calcSlope(type, sd, ed) : null;
+    if (!res) { alert('所选区间的均线数据不足，请调整日期'); return; }
+    var ok = chart.__addSlopeLine({ line_type: type, start_date: sd, end_date: ed,
+                                    slope: res.slope });
+    if (ok === false) { alert('该均线区间的斜率线已存在'); return; }
+    refreshList();
+  });
+  chart.__onSlopeChange = refreshList;
+  refreshList();
+}
+
 window.KlineChart = { render: renderInlineChart, isStrategyOn: readStrategyOn,
-                      renderTitle: renderTitle };
+                      renderTitle: renderTitle, openSlopeEditor: openSlopeEditor };
 })();

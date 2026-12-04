@@ -2,11 +2,11 @@
 # -*- coding: utf-8 -*-
 
 """
-选股策略: 放量涨停回调选股策略
+选股策略: 放量涨停回调选股
 
 读取 stock_daily_t 最近 10 个交易日数据和 stock_daily_basic_info_t 最近 10 个交易日数据，
 用 ts_code 和 trade_date 关联，选出满足以下条件的股票：
-1. 记最近一个交易日为A日，要求A日总市值 total_mv >= 100亿
+1. 记最近一个交易日为A日，要求A日总市值 total_mv >= 100亿，且A日成交额 > 5亿
 2. 最近10个交易日至少有1个交易日涨幅 (close - 前一日close) / 前一日close × 100% > 9.5%，记录为B日
 3. B日距离A日至少有3个交易日（不含B日）；且B日次日至A日（含A日）每个交易日涨跌幅绝对值 < 5%
 4. 最近3个交易日 ma5 > ma30
@@ -27,6 +27,8 @@ from module_mysql_connection import get_mysql_connection, close_connection
 from module_insert_strategy_selected_record import record_selected_stocks
 
 pro = ts.pro_api('228556619d635e28811329f4ecf6c70ae9ab57cc7a4e4d9b3b540ff3')
+
+STRATEGY_NAME='放量涨停回调选股'
 
 
 # ---------- 策略参数 ----------
@@ -375,7 +377,7 @@ def main():
 
     # 选股结果入库（便于回测）
     record_selected_stocks(
-        '放量涨停回调选股策略',
+        STRATEGY_NAME,
         [{'ts_code': s['ts_code'], 'selected': 1} for s in selected_stocks],
         end_date)
 

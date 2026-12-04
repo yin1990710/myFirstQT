@@ -31,6 +31,7 @@
     '        <button class="kline-modal-sr" type="button" data-sr-add="res" title="新增压力线">+ 压力</button>' +
     '        <button class="kline-modal-sr" type="button" data-sr-add="sup" title="新增支撑线">+ 支撑</button>' +
     '        <button class="kline-modal-sr" type="button" data-trend-add="1" title="新增趋势线">+趋势</button>' +
+    '        <button class="kline-modal-sr" type="button" data-slope-tool="1" title="均线斜率测量">+测斜率</button>' +
     '        <button class="kline-modal-fs" type="button" title="全屏">⛶</button>' +
     '        <button class="kline-modal-close" type="button" data-close-kline title="关闭">×</button>' +
     '      </div>' +
@@ -231,6 +232,11 @@
       // 点击某日K线：弹出买卖记录卡片
       var inst = body._echart;
       if (inst) {
+        // 均线斜率线：写入数据库中的斜率线（无数据时不显示任何线）
+        if (inst.__setSlopeLines) {
+          inst.__setSlopeLines((sr && sr.slope_lines) || [],
+                               { code: code, lineApi: state.lineApi });
+        }
         inst.on('click', function (p) {
           if (!p || p.componentType !== 'series' || p.seriesType !== 'candlestick') return;
           var r = (inst.__rows || [])[p.dataIndex];
@@ -597,6 +603,14 @@
       // 顶部「+趋势」：进入趋势线绘制模式（点两次K线成线）
       if (e.target.closest('[data-trend-add]')) {
         if (chart && chart.__trendBegin) chart.__trendBegin();
+        return;
+      }
+      // 顶部「+测斜率」：打开均线斜率测量卡片（数据库中的斜率线已在加载时绘制）
+      if (e.target.closest('[data-slope-tool]')) {
+        if (chart && window.KlineChart && KlineChart.openSlopeEditor) {
+          KlineChart.openSlopeEditor({ host: body, chart: chart,
+                                       code: state.code, lineApi: state.lineApi });
+        }
         return;
       }
       // 顶部「+ 压力 / + 支撑」

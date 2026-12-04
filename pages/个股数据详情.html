@@ -253,6 +253,7 @@
         <button class="kline-modal-sr" type="button" data-sr-add="res" title="新增压力线">+ 压力</button>
         <button class="kline-modal-sr" type="button" data-sr-add="sup" title="新增支撑线">+ 支撑</button>
         <button class="kline-modal-sr" type="button" data-trend-add="1" title="新增趋势线">+趋势</button>
+        <button class="kline-modal-sr" type="button" id="slopeToolBtn" title="均线斜率测量">+测斜率</button>
         <button class="kline-modal-fs" type="button" title="全屏">⛶</button>
         <button class="kline-modal-close" type="button" data-close-kline title="关闭">×</button>
       </div>
@@ -556,6 +557,15 @@ document.getElementById('monitorAlertBtn').addEventListener('click', function ()
   MonitorAlert.open({ ts_code: _klineModalCode, stock_name: _klineModalName });
 });
 
+// 【+测斜率】按钮：打开均线斜率测量卡片
+document.getElementById('slopeToolBtn').addEventListener('click', function () {
+  const code = _klineModalCode;
+  const chart = code ? _klineCharts[code] : null;
+  if (!code || !chart || !window.KlineChart || !KlineChart.openSlopeEditor) return;
+  KlineChart.openSlopeEditor({ host: klineModalBody, chart: chart, code: code,
+                               lineApi: '/api/stock_sr_levels' });
+});
+
 // 右上角：加入我的股票池
 document.getElementById('addToPoolBtn').addEventListener('click', function () {
   if (!_klineModalCode || !window.AddToPool) return;
@@ -685,6 +695,12 @@ async function loadKline(code){
     _klineModalSrLoaded = srLoaded;
     klineModalBody.innerHTML = `<div class="kline-box" id="kl_${code}" style="width:100%;height:100%"></div>`;
     renderKlineChart('kl_' + code, d, code, sr);
+    // 均线斜率线：读取数据库中的斜率线并绘制（ctx 提供保存接口与代码）
+    const kchart = _klineCharts[code];
+    if (kchart && kchart.__setSlopeLines) {
+      kchart.__setSlopeLines((sr && sr.slope_lines) || [],
+                             { code: code, lineApi: '/api/stock_sr_levels' });
+    }
     _reapplyIdx();   // 恢复已开启的指数 MA5 叠加
     // 浮层已可见，延迟校正图表尺寸
     setTimeout(() => { const c = _klineCharts[code]; if (c) c.resize(); }, 30);

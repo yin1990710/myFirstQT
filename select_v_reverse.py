@@ -2,9 +2,12 @@
 # -*- coding: utf-8 -*-
 
 """
+选股策略: V形反转选股
+
 V形反转 / 底部放量突破选股 (select_v_reverse.py)
 
-参考 vp_pattern_detector.py 的五大量价特征，识别「长期下跌 → 底部缩量双底 → 放量V型突破」形态：
+参考 vp_pattern_detector.py 的五大量价特征，识别「长期下跌 → 底部缩量双底 → 放量V型突破」形态。
+选股条件（复合信号需全部满足）：
   F1 长期下跌趋势      —— 近60日中 >70% 时间收于 MA60 下方，且 MA60 斜率为负
   F2 底部缩量横盘      —— 近20日振幅 < 20% + 量能处于近250日低分位(<35%) + 长均线走平
   F3 双底/低点抬高     —— 近60日内第二低点不破第一低点(±5%)，且已脱离第二低点
@@ -37,6 +40,7 @@ from module_insert_strategy_selected_record import record_selected_stocks
 
 pro = ts.pro_api('228556619d635e28811329f4ecf6c70ae9ab57cc7a4e4d9b3b540ff3')
 
+STRATEGY_NAME='V形反转选股'
 
 # ---------- 策略参数（与 vp_pattern_detector.py 对齐） ----------
 LOOKBACK_DAYS = 250        # 数据读取窗口（需覆盖 vma5_pctile 的 250 日分位）
@@ -435,7 +439,7 @@ def main():
 
     # 选股结果入库（便于回测，取 Top N）
     record_selected_stocks(
-        'V形反转选股',
+        STRATEGY_NAME,
         [{'ts_code': s['ts_code'], 'selected': 1} for s in result[:TOP_N]],
         latest_date)
 
