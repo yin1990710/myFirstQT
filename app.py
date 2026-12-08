@@ -4903,7 +4903,7 @@ MONITOR_RULE_TYPES = {
     'near_resistance': '股价接近压力位预警',
 }
 
-_MONITOR_CODE_RE = re.compile(r'^\d{6}(\.(SH|SZ|BJ))?$', re.IGNORECASE)
+_MONITOR_CODE_RE = re.compile(r'^\d{6}(\.(SH|SZ|BJ|CSI))?$', re.IGNORECASE)
 
 
 def _monitor_pos_number(raw, key, label, integer=False):
@@ -4966,7 +4966,10 @@ def _monitor_norm_dates(data):
 
 
 def _monitor_norm_code(raw):
-    """校验股票代码并补全交易所后缀，返回 stock_daily_t 中的 ts_code 或 None。"""
+    """校验代码并补全后缀，返回 stock_daily_t/index_daily_t 中的 ts_code 或 None。
+
+    支持个股（.SH/.SZ/.BJ）与指数（如中证全指 000985.CSI）。
+    """
     code = (raw or '').strip().upper()
     if not _MONITOR_CODE_RE.match(code):
         return None

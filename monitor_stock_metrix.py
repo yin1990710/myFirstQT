@@ -86,15 +86,36 @@ def load_latest_levels(cur, ts_code):
 
 
 def load_recent_rows(cur, ts_code, trade_date, limit):
-    """取该股票不晚于目标交易日的最近 limit 条日线（按日期倒序）。"""
-    cur.execute("""
-        SELECT trade_date, close, pre_close, pct_chg, vol
-        FROM stock_daily_t
-        WHERE ts_code = %s AND trade_date <= %s
-        ORDER BY trade_date DESC
-        LIMIT %s
-    """, (ts_code, trade_date, limit))
-    return cur.fetchall()
+    """取该代码不晚于目标交易日的最近 limit 条日线（按日期倒序）。
+
+    个股读 stock_daily_t；指数（如 000985.CSI）在个股表中无数据时回退 index_daily_t。
+    index_daily_t 的价格/涨跌幅为 DECIMAL，统一转 float 后再参与计算。
+    """
+    sql = ("SELECT trade_date, close, pre_close, pct_chg, vol "
+           "FROM %s WHERE ts_code = %%s AND trade_date <= %%s "
+           "ORDER BY trade_date DESC LIMIT %%s")
+
+    def _num(v):
+        try:
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def _norm(rows):
+        return [{
+            'trade_date': str(r['trade_date']),
+            'close': _num(r.get('close')),
+            'pre_close': _num(r.get('pre_close')),
+            'pct_chg': _num(r.get('pct_chg')),
+            'vol': _num(r.get('vol')),
+        } for r in rows]
+
+    cur.execute(sql % 'stock_daily_t', (ts_code, trade_date, limit))
+    rows = cur.fetchall()
+    if rows:
+        return _norm(rows)
+    cur.execute(sql % 'index_daily_t', (ts_code, trade_date, limit))
+    return _norm(cur.fetchall())
 
 
 def evaluate_rule(rule, rows, resistance, support, trade_date):
