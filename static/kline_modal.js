@@ -31,6 +31,7 @@
     '        <button class="kline-modal-sr" type="button" data-sr-add="res" title="新增压力线">+ 压力</button>' +
     '        <button class="kline-modal-sr" type="button" data-sr-add="sup" title="新增支撑线">+ 支撑</button>' +
     '        <button class="kline-modal-sr" type="button" data-trend-add="1" title="新增趋势线">+趋势</button>' +
+    '        <button class="kline-modal-sr" type="button" data-forecast-add="1" title="预测未来走势画线">+画预测线</button>' +
     '        <button class="kline-modal-sr" type="button" data-slope-tool="1" title="均线斜率测量">+测斜率</button>' +
     '        <button class="kline-modal-fs" type="button" title="全屏">⛶</button>' +
     '        <button class="kline-modal-close" type="button" data-close-kline title="关闭">×</button>' +
@@ -85,11 +86,12 @@
       });
       // 即使两条线都被删光也要保存空数组，否则下次打开被删的线会重新出现
       var trendLines = (typeof chart.__trendLines === 'function') ? chart.__trendLines() : [];
+      var forecastLines = (typeof chart.__forecastLines === 'function') ? chart.__forecastLines() : [];
       fetch(state.lineApi, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: code, resistance: resistance, support: support,
-                               trend_lines: trendLines })
+                               trend_lines: trendLines, forecast_lines: forecastLines })
       }).then(function (r) { if (!r.ok) console.warn('[sr-levels] 保存失败 HTTP ' + r.status); })
         .catch(function (err) { console.warn('[sr-levels] 保存失败', err); });
     } catch (err) {
@@ -236,6 +238,10 @@
         if (inst.__setSlopeLines) {
           inst.__setSlopeLines((sr && sr.slope_lines) || [],
                                { code: code, lineApi: state.lineApi });
+        }
+        // 预测线即时保存上下文（仅在成功读取数据库后注入，避免误清空）
+        if (srLoaded && inst.__setForecastCtx) {
+          inst.__setForecastCtx({ code: code, lineApi: state.lineApi });
         }
         inst.on('click', function (p) {
           if (!p || p.componentType !== 'series' || p.seriesType !== 'candlestick') return;
@@ -569,6 +575,34 @@
     }
   }
 
+  // 确保 MonitorAlert 可用：页面未引入 monitor_alert.js 时按需加载，
+  // 使「+监控」成为 K 线浮层组件的通用能力（所有展示股票 K 线的页面均适用）
+  var _monitorLoading = false, _monitorCallbacks = [];
+  function withMonitorAlert(cb) {
+    if (window.MonitorAlert) { cb(); return; }
+    _monitorCallbacks.push(cb);
+    if (_monitorLoading) return;
+    _monitorLoading = true;
+    var s = document.createElement('script');
+    s.src = '/static/monitor_alert.js';
+    s.onload = s.onerror = function () {
+      _monitorLoading = false;
+      var list = _monitorCallbacks;
+      _monitorCallbacks = [];
+      list.forEach(function (f) { try { f(); } catch (e) {} });
+    };
+    document.head.appendChild(s);
+  }
+  function openMonitorAlert() {
+    var code = state.code, name = state.name;
+    if (!code) return;
+    withMonitorAlert(function () {
+      if (window.MonitorAlert) {
+        MonitorAlert.open({ ts_code: code, stock_name: name });
+      }
+    });
+  }
+
   function bind() {
     if (bound) return;
     bound = true;
@@ -605,6 +639,11 @@
         if (chart && chart.__trendBegin) chart.__trendBegin();
         return;
       }
+      // 顶部「+预测画线」：在K线未来区域生成一条可拖动的预测趋势线
+      if (e.target.closest('[data-forecast-add]')) {
+        if (chart && chart.__forecastBegin) chart.__forecastBegin();
+        return;
+      }
       // 顶部「+测斜率」：打开均线斜率测量卡片（数据库中的斜率线已在加载时绘制）
       if (e.target.closest('[data-slope-tool]')) {
         if (chart && window.KlineChart && KlineChart.openSlopeEditor) {
@@ -637,11 +676,10 @@
       AddToPool.add({ ts_code: state.code, stock_name: state.name,
                       trade_date: state.date, button: this });
     });
-    // 监控预警
+    // 监控预警（组件通用：脚本按需加载，页面无需单独引入 monitor_alert.js）
     var alertBtn = document.getElementById('monitorAlertBtn');
     if (alertBtn) alertBtn.addEventListener('click', function () {
-      if (!state.code || !window.MonitorAlert) return;
-      MonitorAlert.open({ ts_code: state.code, stock_name: state.name });
+      openMonitorAlert();
     });
 
     if (fsBtn) fsBtn.addEventListener('click', toggleFull);

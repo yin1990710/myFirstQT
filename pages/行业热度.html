@@ -122,6 +122,15 @@
 
   .kline-loading { text-align: center; padding: 40px; color: #888; font-size: 14px; }
   tr.stock-row { cursor: pointer; }
+
+  /* 二级卡片页切换 */
+  .tabs{display:flex;gap:8px;margin:0 0 14px;}
+  .tabs button{padding:7px 20px;border:1px solid #cbd5e1;background:#fff;border-radius:18px;
+               font-size:14px;color:#475569;cursor:pointer;font-family:inherit;}
+  .tabs button:hover{border-color:#1a73e8;color:#1a73e8;}
+  .tabs button.active{background:#1a73e8;border-color:#1a73e8;color:#fff;font-weight:600;}
+  .hm-head{font-size:13px;color:#5a6372;margin-bottom:10px;}
+  .hm-head b{color:#c0392b;}
 </style>
 <script src="/static/echarts.min.js"></script>
 <script>if (typeof echarts === "undefined") { document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>'); }</script>
@@ -156,6 +165,12 @@
   <h1>股票行业短线热度分析</h1>
   <div class="sub" id="sub">加载中…</div>
 
+  <div class="tabs">
+    <button type="button" class="active" data-tab="industry" onclick="switchTab('industry')">行业热度</button>
+    <button type="button" data-tab="highmark" onclick="switchTab('highmark')">高标</button>
+  </div>
+
+  <div id="paneIndustry">
   <div class="toolbar">
     <label>交易日
       <select id="tradeDate" onchange="onTradeDateChange()"></select>
@@ -193,6 +208,26 @@
       </table>
     </div>
   </section>
+  </div><!-- /paneIndustry -->
+
+  <div id="paneHighMark" style="display:none">
+    <div class="hm-head" id="hmHead">加载中…</div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th class="center" style="width:56px">序号</th>
+          <th class="left">股票代码</th>
+          <th class="left">股票名称</th>
+          <th>最新收盘价</th>
+          <th class="sortable" onclick="sortHmByRet()">近10日涨跌幅<span class="arrow" id="hmRetArrow">▼</span></th>
+        </tr></thead>
+        <tbody id="hmBody">
+          <tr><td colspan="5" class="loading">加载中…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="pager" id="hmPager"></div>
+  </div>
 </div>
 
 <script>
@@ -638,6 +673,107 @@ function openKlineModal(tr) {
     name: tr.dataset.name || '',
     nav: klineNavState(code)
   });
+}
+
+// ---- 「高标」二级卡片页：近 10 个交易日涨幅 > 40% 或跌幅 > 30% ----
+const HM_PAGE_SIZE = 15;      // 每页最多 15 只
+let _hmRows = [], _hmPage = 1, _hmLoaded = false;
+let _hmOrder = 'desc';        // 近10日涨跌幅排序：desc 倒序 / asc 正序
+
+function switchTab(name) {
+  const isHm = (name === 'highmark');
+  document.querySelectorAll('.tabs button').forEach(b =>
+    b.classList.toggle('active', b.dataset.tab === name));
+  document.getElementById('paneIndustry').style.display = isHm ? 'none' : '';
+  document.getElementById('paneHighMark').style.display = isHm ? '' : 'none';
+  if (isHm && !_hmLoaded) loadHighMark();
+}
+
+function loadHighMark() {
+  _hmLoaded = true;
+  fetch('/api/industry_heat_high_mark').then(r => r.json()).then(d => {
+    _hmRows = d.rows || [];
+    const n = _hmRows.length;
+    const head = document.getElementById('hmHead');
+    if (d.base_date) {
+      head.innerHTML = `近 10 个交易日（${fmtDate(d.base_date)} ~ ${fmtDate(d.trade_date)}）`
+        + `涨幅 &gt; 40% 或跌幅 &gt; 30% 的股票，共 <b>${n}</b> 只`;
+    } else {
+      head.textContent = d.error || '暂无数据';
+    }
+    _hmOrder = 'desc';
+    const arrow = document.getElementById('hmRetArrow');
+    if (arrow) arrow.textContent = '▼';
+    _hmPage = 1;
+    renderHighMark();
+  }).catch(() => {
+    _hmLoaded = false;
+    document.getElementById('hmBody').innerHTML =
+      '<tr><td colspan="5" class="empty">加载失败，请刷新重试</td></tr>';
+  });
+}
+
+function renderHighMark() {
+  const total = _hmRows.length;
+  const body = document.getElementById('hmBody');
+  if (!total) {
+    body.innerHTML = '<tr><td colspan="5" class="empty">当前无满足条件的股票</td></tr>';
+    document.getElementById('hmPager').innerHTML = '';
+    return;
+  }
+  const totalPages = Math.ceil(total / HM_PAGE_SIZE);
+  if (_hmPage > totalPages) _hmPage = totalPages;
+  const start = (_hmPage - 1) * HM_PAGE_SIZE;
+  body.innerHTML = _hmRows.slice(start, start + HM_PAGE_SIZE).map((r, i) => {
+    const code = esc(r.ts_code);
+    const name = esc(r.stock_name);
+    const ret = Number(r.ret_pct);
+    const cls = ret >= 0 ? 'pos' : 'neg';
+    const closeTxt = (r.close == null) ? '-' : Number(r.close).toFixed(2);
+    return `<tr class="stock-row" data-code="${code}" data-name="${name}" onclick="openKlineModal(this)">
+      <td class="center muted">${start + i + 1}</td>
+      <td class="left">${code}</td>
+      <td class="left">${name}</td>
+      <td>${closeTxt}</td>
+      <td class="${cls}"><b>${ret >= 0 ? '+' : ''}${ret.toFixed(2)}%</b></td>
+    </tr>`;
+  }).join('');
+  renderHmPager(totalPages, total);
+}
+
+function renderHmPager(totalPages, total) {
+  const pager = document.getElementById('hmPager');
+  if (totalPages <= 1) {
+    pager.innerHTML = '<span class="info">共 ' + total + ' 只</span>';
+    return;
+  }
+  let html = '<span class="info">第 ' + _hmPage + '/' + totalPages + ' 页，共 ' + total + ' 只</span>';
+  html += '<button onclick="gotoHmPage(1)"' + (_hmPage === 1 ? ' disabled' : '') + '>首页</button>';
+  html += '<button onclick="gotoHmPage(' + (_hmPage - 1) + ')"' + (_hmPage === 1 ? ' disabled' : '') + '>上一页</button>';
+  pageNumbers(_hmPage, totalPages).forEach(n => {
+    if (n === '...') html += '<span class="ellipsis">…</span>';
+    else html += '<button class="' + (n === _hmPage ? 'active' : '') + '" onclick="gotoHmPage(' + n + ')">' + n + '</button>';
+  });
+  html += '<button onclick="gotoHmPage(' + (_hmPage + 1) + ')"' + (_hmPage === totalPages ? ' disabled' : '') + '>下一页</button>';
+  html += '<button onclick="gotoHmPage(' + totalPages + ')"' + (_hmPage === totalPages ? ' disabled' : '') + '>末页</button>';
+  pager.innerHTML = html;
+}
+
+function gotoHmPage(n) {
+  _hmPage = n;
+  renderHighMark();
+}
+
+// 点击「近10日涨跌幅」表头：倒序 ↔ 正序切换
+function sortHmByRet() {
+  _hmOrder = (_hmOrder === 'desc') ? 'asc' : 'desc';
+  const arrow = document.getElementById('hmRetArrow');
+  if (arrow) arrow.textContent = (_hmOrder === 'desc') ? '▼' : '▲';
+  _hmRows.sort((a, b) => _hmOrder === 'desc'
+    ? Number(b.ret_pct) - Number(a.ret_pct)
+    : Number(a.ret_pct) - Number(b.ret_pct));
+  _hmPage = 1;
+  renderHighMark();
 }
 
 </script>

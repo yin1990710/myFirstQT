@@ -1322,6 +1322,116 @@ def api_market_overview_etf_trend():
     return jsonify({'ok': True, 'index_code': index_code, 'count': len(points), 'points': points})
 
 
+# 核心宽基指数成分股涨跌统计（index_member_t × stock_daily_t）
+_OVERVIEW_BREADTH_INDICES = [('000300.SH', '沪深300'), ('000905.SH', '中证500'),
+                             ('000852.SH', '中证1000'), ('932000.CSI', '中证2000')]
+
+
+@app.route('/api/market_overview_ashare_breadth')
+def api_market_overview_ashare_breadth():
+    """返回指定交易日四大宽基指数成分股的涨跌幅中位数与涨跌比。
+
+    涨跌幅中位数：成分股当日 pct_chg 的中位数；
+    涨跌比：上涨家数 / 下跌家数（无下跌时返回 null）。
+    成分股名单来自 index_member_t（update_index_member.py 按月刷新）。
+    """
+    date = (request.args.get('date') or '').strip()
+    if date and not re.fullmatch(r'\d{8}', date):
+        return jsonify({'error': '日期格式应为 YYYYMMDD'}), 400
+    if not date:
+        rows = query_db("SELECT MAX(trade_date) AS d FROM stock_daily_t")
+        if rows is None:
+            return jsonify({'error': '数据库连接失败'}), 500
+        date = rows[0]['d'] if rows else None
+    if not date:
+        return jsonify({'ok': True, 'trade_date': '', 'items': []})
+
+    items = []
+    for code, name in _OVERVIEW_BREADTH_INDICES:
+        rows = query_db("""
+            SELECT d.pct_chg
+            FROM stock_daily_t d
+            JOIN index_member_t m ON m.ts_code = d.ts_code
+            WHERE d.trade_date = %s AND m.index_code = %s AND d.pct_chg IS NOT NULL
+        """, (date, code))
+        if rows is None:
+            return jsonify({'error': '数据库连接失败'}), 500
+        vals = sorted(float(r['pct_chg']) for r in rows)
+        n = len(vals)
+        if n:
+            mid = n // 2
+            median = vals[mid] if n % 2 else (vals[mid - 1] + vals[mid]) / 2
+            median = round(median, 2)
+        else:
+            median = None
+        up = sum(1 for v in vals if v > 0)
+        down = sum(1 for v in vals if v < 0)
+        items.append({
+            'index_code': code, 'name': name,
+            'stock_count': n, 'up': up, 'down': down, 'flat': n - up - down,
+            'median_pct': median,
+            'ratio': round(up / down, 2) if down else None,
+        })
+
+    # 同步写入日表，保证历史走势包含最新交易日（写入失败不影响接口返回）
+    try:
+        conn = get_mysql_connection()
+        if conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.executemany(
+                        "INSERT INTO index_breadth_daily_t "
+                        "(trade_date, index_code, index_name, stock_count, up_count, "
+                        " down_count, flat_count, median_pct, ratio) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                        "ON DUPLICATE KEY UPDATE index_name=VALUES(index_name), "
+                        "stock_count=VALUES(stock_count), up_count=VALUES(up_count), "
+                        "down_count=VALUES(down_count), flat_count=VALUES(flat_count), "
+                        "median_pct=VALUES(median_pct), ratio=VALUES(ratio)",
+                        [(date, it['index_code'], it['name'], it['stock_count'], it['up'],
+                          it['down'], it['flat'], it['median_pct'], it['ratio'])
+                         for it in items])
+                conn.commit()
+            finally:
+                close_connection(conn)
+    except Exception:
+        pass
+    return jsonify({'ok': True, 'trade_date': date, 'items': items})
+
+
+@app.route('/api/market_overview_index_breadth_history')
+def api_market_overview_index_breadth_history():
+    """返回指定核心宽基指数近 N 个交易日的涨跌幅中位数与涨跌比走势（升序）。"""
+    index_code = (request.args.get('index_code') or '').strip()
+    days = (request.args.get('days') or '300').strip()
+    if index_code not in {c for c, _ in _OVERVIEW_BREADTH_INDICES}:
+        return jsonify({'error': '不支持的指数代码'}), 400
+    try:
+        days = max(1, min(int(days), 400))
+    except ValueError:
+        days = 300
+    rows = query_db("""
+        SELECT trade_date, stock_count, up_count, down_count, median_pct, ratio
+        FROM index_breadth_daily_t
+        WHERE index_code = %s
+        ORDER BY trade_date DESC
+        LIMIT %s
+    """, (index_code, days))
+    if rows is None:
+        return jsonify({'error': '数据库连接失败'}), 500
+    points = [{
+        'trade_date': str(r['trade_date']),
+        'stock_count': int(r['stock_count'] or 0),
+        'up': int(r['up_count'] or 0),
+        'down': int(r['down_count'] or 0),
+        'median_pct': float(r['median_pct']) if r['median_pct'] is not None else None,
+        'ratio': float(r['ratio']) if r['ratio'] is not None else None,
+    } for r in reversed(rows)]
+    name = dict(_OVERVIEW_BREADTH_INDICES).get(index_code, index_code)
+    return jsonify({'ok': True, 'index_code': index_code, 'name': name,
+                    'count': len(points), 'points': points})
+
+
 # ---------------- 股指期货多空持仓（中金所前20名会员口径，update_cffex_position.py 采集） ----------------
 _CFFEX_PRODUCTS = {'IF', 'IH', 'IC', 'IM'}
 
@@ -2384,15 +2494,16 @@ def api_strategy_analysis():
 
 @app.route('/api/strategy_analysis_window')
 def api_strategy_analysis_window():
-    """最近 N 个交易日窗口内各策略选股的 N 日平均最大涨幅/最大跌幅（动态实时计算）。
+    """最近 N 个交易日窗口内各策略选股的 N 日算术平均涨跌幅（动态实时计算）。
 
     计算周期与统计窗口一致（days=N）：
-      max_gain = (max(T+1~T+N 收盘) / T 日收盘 - 1) × 100，
-      max_down = (min(T+1~T+N 收盘) / T 日收盘 - 1) × 100，
-      不足 N 个未来日时按实际已有未来日计算（至少 1 个未来日才计入）。
+      ret = (T+N 日收盘 / T 日收盘 - 1) × 100，不足 N 个未来日时按实际已有最后一日收盘计算
+            （至少 1 个未来日才计入）。
+      另返回平均最大涨幅/最大跌幅（区间最高/最低收盘口径），用于样本明细参考。
     直接从 stock_daily_t 实时取价，不依赖 max_gain_10d/max_down_10d 回填。
     返回：{window_dates, price_end_date, strategies:
-           [{strategy, avg_gain, avg_down, sample_count, full_count, partial_count}]}
+           [{strategy, avg_ret, avg_gain, avg_down, pick_count, sample_count,
+             full_count, partial_count}]}
     """
     days = request.args.get('days', default=10, type=int)
     days = max(1, min(days, 60))
@@ -2431,7 +2542,8 @@ def api_strategy_analysis_window():
         f"SELECT ts_code, selected_date, strategy FROM strategy_selected_stock_daily_t "
         f"WHERE selected_date IN ({ph})", window_dates)
 
-    # {strategy: {'pick':总选股数, 'gsum':x,'dsum':y,'n':可计算样本,'full':a,'partial':b}}
+    # {strategy: {'pick':总选股数, 'rsum':N日涨跌幅合计, 'gsum':x,'dsum':y,
+    #             'n':可计算样本,'full':a,'partial':b}}
     # 最新交易日选入、尚无 T+1 未来行情的股票计入 pick_count 但涨跌幅暂不可算（null）
     sm = {}
     for p in picks:
@@ -2444,14 +2556,19 @@ def api_strategy_analysis_window():
             s = s.strip()
             if not s:
                 continue
-            a = sm.setdefault(s, {'pick': 0, 'gsum': 0.0, 'dsum': 0.0, 'n': 0,
+            a = sm.setdefault(s, {'pick': 0, 'rsum': 0.0, 'gsum': 0.0, 'dsum': 0.0, 'n': 0,
                                   'full': 0, 'partial': 0})
             a['pick'] += 1
             if not future_closes:
                 continue
-            gain = (max(future_closes) / px[td] - 1) * 100
-            down = (min(future_closes) / px[td] - 1) * 100
+            base = px[td]
+            # N 日涨跌幅：已满 N 日用第 N 个未来收盘，未满用最后一个已有收盘
+            end_close = future_closes[days - 1] if len(future_closes) >= days else future_closes[-1]
+            ret = (end_close / base - 1) * 100
+            gain = (max(future_closes) / base - 1) * 100
+            down = (min(future_closes) / base - 1) * 100
             is_full = len(future_closes) >= days
+            a['rsum'] += ret
             a['gsum'] += gain
             a['dsum'] += down
             a['n'] += 1
@@ -2461,6 +2578,7 @@ def api_strategy_analysis_window():
     for name, a in sm.items():
         strategies.append({
             'strategy': name,
+            'avg_ret': round(a['rsum'] / a['n'], 4) if a['n'] else None,
             'avg_gain': round(a['gsum'] / a['n'], 4) if a['n'] else None,
             'avg_down': round(a['dsum'] / a['n'], 4) if a['n'] else None,
             'pick_count': a['pick'],
@@ -2468,7 +2586,7 @@ def api_strategy_analysis_window():
             'full_count': a['full'],
             'partial_count': a['partial'],
         })
-    strategies.sort(key=lambda x: (x['avg_gain'] is None, -(x['avg_gain'] or 0)))
+    strategies.sort(key=lambda x: (x['avg_ret'] is None, -(x['avg_ret'] or 0)))
     return jsonify({'window_dates': window_dates,
                     'price_end_date': price_end,
                     'strategies': strategies})
@@ -3657,6 +3775,10 @@ def _save_line_fields(table, ts_code, data):
     if 'trend_lines' in data:
         fields['trend_lines'] = json.dumps(
             _to_trend_lines(data.get('trend_lines')), separators=(',', ':'))
+    if 'forecast_lines' in data:
+        # 预测线与趋势线数据结构一致：{s:[日期,价格], e:[日期,价格]}
+        fields['forecast_lines'] = json.dumps(
+            _to_trend_lines(data.get('forecast_lines')), separators=(',', ':'))
     if 'slope_lines' in data:
         fields['slope_lines'] = json.dumps(
             {'data': _to_slope_lines(data.get('slope_lines'))}, separators=(',', ':'))
@@ -3736,10 +3858,10 @@ def api_get_stock_sr_levels():
     ts_code = _resolve_sr_ts_code(code)
     if not ts_code:
         return jsonify({'ok': True, 'resistance': [], 'support': [],
-                        'trend_lines': [], 'slope_lines': []})
+                        'trend_lines': [], 'forecast_lines': [], 'slope_lines': []})
 
     rows = query_db("""
-        SELECT resistance_levels, support_levels, trend_lines, slope_lines
+        SELECT resistance_levels, support_levels, trend_lines, forecast_lines, slope_lines
         FROM stock_line_t
         WHERE ts_code = %s
         LIMIT 1
@@ -3748,7 +3870,7 @@ def api_get_stock_sr_levels():
         return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     if not rows:
         return jsonify({'ok': True, 'resistance': [], 'support': [],
-                        'trend_lines': [], 'slope_lines': []})
+                        'trend_lines': [], 'forecast_lines': [], 'slope_lines': []})
 
     row = rows[0]
     return jsonify({
@@ -3756,6 +3878,7 @@ def api_get_stock_sr_levels():
         'resistance': _parse_sr_levels(row['resistance_levels']),
         'support': _parse_sr_levels(row['support_levels']),
         'trend_lines': _parse_trend_lines(row['trend_lines']),
+        'forecast_lines': _parse_trend_lines(row['forecast_lines']),
         'slope_lines': _parse_slope_lines(row['slope_lines']),
     })
 
@@ -3794,10 +3917,10 @@ def api_get_etf_line_levels():
     ts_code = _resolve_etf_ts_code(code)
     if not ts_code:
         return jsonify({'ok': True, 'resistance': [], 'support': [],
-                        'trend_lines': [], 'slope_lines': []})
+                        'trend_lines': [], 'forecast_lines': [], 'slope_lines': []})
 
     rows = query_db("""
-        SELECT resistance_levels, support_levels, trend_lines, slope_lines
+        SELECT resistance_levels, support_levels, trend_lines, forecast_lines, slope_lines
         FROM etf_line_t
         WHERE ts_code = %s
         LIMIT 1
@@ -3806,7 +3929,7 @@ def api_get_etf_line_levels():
         return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     if not rows:
         return jsonify({'ok': True, 'resistance': [], 'support': [],
-                        'trend_lines': [], 'slope_lines': []})
+                        'trend_lines': [], 'forecast_lines': [], 'slope_lines': []})
 
     row = rows[0]
     return jsonify({
@@ -3814,6 +3937,7 @@ def api_get_etf_line_levels():
         'resistance': _parse_sr_levels(row['resistance_levels']),
         'support': _parse_sr_levels(row['support_levels']),
         'trend_lines': _parse_trend_lines(row['trend_lines']),
+        'forecast_lines': _parse_trend_lines(row['forecast_lines']),
         'slope_lines': _parse_slope_lines(row['slope_lines']),
     })
 
@@ -4026,6 +4150,67 @@ def api_industry_heat():
             'rows': rows,
             'total': len(rows),
         })
+    finally:
+        close_connection(conn)
+
+
+@app.route('/api/industry_heat_high_mark')
+def api_industry_heat_high_mark():
+    """行业热度页「高标」卡片：近 10 个交易日涨幅 > 40% 或跌幅 > 30% 的股票。
+
+    口径：近 10 个交易日涨跌幅 = 最新前复权收盘价 / 10 个交易日前前复权收盘价 - 1，
+          前复权价 = close × qfq_adj_factor。
+    排除：ST 股（名称含 ST）与最新交易日总市值 < 50 亿（total_mv < 500,000 万元）。
+    返回按近 10 日涨跌幅倒序（前端每页最多 15 只）。
+    """
+    from module_mysql_connection import get_mysql_connection, close_connection
+
+    conn = get_mysql_connection()
+    if not conn:
+        return jsonify({'error': '数据库连接失败'}), 500
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT DISTINCT trade_date FROM stock_daily_t "
+                        "ORDER BY trade_date DESC LIMIT 11")
+            dates = [r['trade_date'] for r in cur.fetchall()]
+            if len(dates) < 11:
+                return jsonify({'trade_date': dates[0] if dates else '',
+                                'base_date': '', 'rows': [], 'total': 0,
+                                'error': '交易日数据不足 11 天'})
+            latest, base = dates[0], dates[-1]
+            cur.execute(
+                "SELECT l.ts_code, s.stock_name, l.close, "
+                "       (l.close * l.qfq_adj_factor) / "
+                "       (b.close * b.qfq_adj_factor) - 1 AS ret "
+                "FROM stock_daily_t l "
+                "JOIN stock_daily_t b ON l.ts_code = b.ts_code "
+                "LEFT JOIN stock_info_t s "
+                "  ON l.ts_code COLLATE utf8mb4_unicode_ci = s.ts_code COLLATE utf8mb4_unicode_ci "
+                "JOIN stock_daily_basic_info_t m "
+                "  ON l.ts_code COLLATE utf8mb4_unicode_ci = m.ts_code COLLATE utf8mb4_unicode_ci "
+                " AND m.trade_date = l.trade_date "
+                "WHERE l.trade_date = %s AND b.trade_date = %s "
+                "  AND l.qfq_adj_factor IS NOT NULL AND b.qfq_adj_factor IS NOT NULL "
+                "  AND l.close > 0 AND b.close > 0 "
+                "  AND m.total_mv >= 500000 "
+                "  AND (s.stock_name IS NULL OR s.stock_name NOT LIKE '%%ST%%') "
+                "  AND ((l.close * l.qfq_adj_factor) / "
+                "       (b.close * b.qfq_adj_factor) - 1 > 0.40 "
+                "    OR (l.close * l.qfq_adj_factor) / "
+                "       (b.close * b.qfq_adj_factor) - 1 < -0.30) "
+                "ORDER BY ret DESC", (latest, base))
+            raw = cur.fetchall()
+        rows = []
+        for r in raw:
+            ret = float(r['ret'] or 0) * 100
+            rows.append({
+                'ts_code': r['ts_code'],
+                'stock_name': r['stock_name'] or '',
+                'close': float(r['close']) if r['close'] is not None else None,
+                'ret_pct': round(ret, 2),
+            })
+        return jsonify({'trade_date': latest, 'base_date': base,
+                        'rows': rows, 'total': len(rows)})
     finally:
         close_connection(conn)
 
@@ -4715,6 +4900,7 @@ MONITOR_RULE_TYPES = {
     'pct_change': '涨跌幅异动预警',
     'price_break': '放量突破固定价格预警',
     'shrink_to_support': '股价缩量到达支撑位预警',
+    'near_resistance': '股价接近压力位预警',
 }
 
 _MONITOR_CODE_RE = re.compile(r'^\d{6}(\.(SH|SZ|BJ))?$', re.IGNORECASE)
@@ -4753,9 +4939,12 @@ def _monitor_build_rule(rule_type, raw_params):
         n = _monitor_pos_number(raw_params, 'n', '成交量统计天数', integer=True)
         m = _monitor_pos_number(raw_params, 'm', '成交量缩小倍数')
         pct = _monitor_pos_number(raw_params, 'pct', '支撑位距离')
-        content = (f'缩量到达支撑位：收盘价高于支撑位不超过{pct:g}% '
+        content = (f'缩量到达支撑位：收盘价<支撑位×(1+{pct:g}%) '
                    f'且成交量<前{n}日均量的{m:g}倍')
         return {'n': n, 'm': m, 'pct': pct}, content
+    if rule_type == 'near_resistance':
+        pct = _monitor_pos_number(raw_params, 'pct', '距压力位幅度')
+        return {'pct': pct}, f'股价接近压力位：收盘价距压力位不超过{pct:g}%'
     price = _monitor_pos_number(raw_params, 'price', '触发价格')
     pct = _monitor_pos_number(raw_params, 'pct', '涨幅条件')
     return {'price': price, 'pct': pct}, f'放量突破固定价格：价格超{price:g}且涨幅超{pct:g}%'

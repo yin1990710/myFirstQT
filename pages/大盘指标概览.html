@@ -43,6 +43,9 @@
   #etfAmountTable .etf-row.open { background: #e8f0fe; }
   #cffexPosTable .cffex-row:hover { background: #f0f6ff; }
   #cffexPosTable .cffex-row.open { background: #e8f0fe; }
+  #indexBreadthTable .breadth-metric { cursor: pointer; }
+  #indexBreadthTable .breadth-metric:hover { background: #eef4ff; }
+  #indexBreadthTable tr.breadth-open td { background: #e8f0fe; }
   .chg-pos { color: #d93025; }
   .chg-neg { color: #188038; }
   .kpi .kpi-card .fold { position: absolute; top: 6px; right: 9px; font-size: 11px; color: #9aa4b1; }
@@ -158,6 +161,16 @@
     <div id="etfChart" class="chart-inline"></div>
   </div>
 
+  <!-- 核心宽基指数成分股涨跌统计：当日涨跌幅中位数、涨跌比（数据来自 index_member_t） -->
+  <div id="indexBreadthSection" style="display:none;"></div>
+  <div class="kpi-chart-wrap" id="breadthChartWrap">
+    <div class="kc-head">
+      <span class="kc-title" id="breadthChartTitle">指数成分股涨跌统计走势</span>
+      <button class="kc-close" onclick="closeBreadthChart()">收起 ✕</button>
+    </div>
+    <div id="breadthChart" class="chart-inline"></div>
+  </div>
+
   <!-- 股指期货多空持仓（中金所前20名会员，update_cffex_position.py 采集） -->
   <div id="cffexSection" style="display:none;"></div>
   <div class="kpi-chart-wrap" id="cffexChartWrap">
@@ -212,6 +225,7 @@ function render(data) {
   closeKpiChart();
   disposeAllRowCharts();
   closeIndexChart();
+  closeBreadthChart();
 
   document.getElementById('sub').textContent =
     `3 大类 ${data.total_count} 指标 · 交易日 ${data.trade_date} · 生成于 ${data.generated_at} · 实测 ${data.ok_count}/${data.total_count}`;
@@ -221,6 +235,9 @@ function render(data) {
 
   // 4类核心宽基ETF成交额（最新 JSON 与历史日接口均提供；无数据则隐藏）
   renderEtfAmounts(data.etf_amounts);
+
+  // 核心宽基指数成分股涨跌统计（当日涨跌幅中位数、涨跌比）
+  loadIndexBreadth(data.trade_date);
 
   var metrics = data.metrics || [];
   // KPI 卡片
@@ -279,6 +296,8 @@ function clearPanels() {
   });
   document.getElementById('idxKpi').style.display = 'none';
   document.getElementById('etfAmountSection').style.display = 'none';
+  document.getElementById('indexBreadthSection').style.display = 'none';
+  document.getElementById('breadthChartWrap').style.display = 'none';
   closeIndexChart();
   closeKpiChart();
   disposeAllRowCharts();
@@ -317,7 +336,7 @@ function metricChartOption(d) {
 
 function fetchMetricHistory(key) {
   if (_metricHistCache[key]) return Promise.resolve(_metricHistCache[key]);
-  return fetch('/api/market_overview_metric_history?key=' + encodeURIComponent(key) + '&days=60')
+  return fetch('/api/market_overview_metric_history?key=' + encodeURIComponent(key) + '&days=250')
     .then(function(r) { return r.json(); })
     .then(function(d) {
       if (d.error) throw new Error(d.error);
@@ -476,6 +495,147 @@ function toggleEtfChart(indexCode, name) {
     .catch(function(e) {
       if (_etfChart) _etfChart.hideLoading();
       document.getElementById('etfChartTitle').textContent = name + ' 走势加载失败：' + e.message;
+    });
+}
+
+// ---- 核心宽基指数成分股涨跌统计：当日涨跌幅中位数、涨跌比 ----
+var _breadthSeq = 0;
+
+function loadIndexBreadth(tradeDate) {
+  var sec = document.getElementById('indexBreadthSection');
+  var date = tradeDate || '';
+  var seq = ++_breadthSeq;
+  var url = '/api/market_overview_ashare_breadth' + (date ? '?date=' + encodeURIComponent(date) : '');
+  fetch(url).then(function(r) { return r.json(); }).then(function(d) {
+    if (seq !== _breadthSeq) return;   // 加载期间已切换日期
+    if (d.error || !(d.items || []).length) { sec.style.display = 'none'; return; }
+    renderIndexBreadth(d);
+  }).catch(function() {
+    if (seq === _breadthSeq) sec.style.display = 'none';
+  });
+}
+
+function renderIndexBreadth(d) {
+  var sec = document.getElementById('indexBreadthSection');
+  var items = d.items || [];
+  var html = '<h3>核心宽基指数成分股涨跌统计 <span class="cnt">当日涨跌幅中位数 · 涨跌比=上涨家数/下跌家数 · 交易日 '
+    + dashDate(d.trade_date || '') + '</span></h3>';
+  html += '<table id="indexBreadthTable"><tr><th>指数</th><th>成分股数</th><th>涨跌幅中位数</th>'
+    + '<th>上涨家数</th><th>下跌家数</th><th>涨跌比</th></tr>';
+  items.forEach(function(x) {
+    var medVal = x.median_pct;
+    var med = (medVal === null || medVal === undefined) ? 'N/A'
+      : (medVal > 0 ? '+' : '') + Number(medVal).toFixed(2) + '%';
+    var mcls = (medVal > 0) ? 'idx-up' : (medVal < 0 ? 'idx-down' : '');
+    var ratio = (x.ratio === null || x.ratio === undefined) ? '—' : Number(x.ratio).toFixed(2);
+    html += '<tr data-code="' + x.index_code + '" data-name="' + x.name + '">'
+      + '<td>' + x.name + ' <span class="note">' + x.index_code + '</span></td>'
+      + '<td style="text-align:right">' + (x.stock_count || 0) + '</td>'
+      + '<td class="breadth-metric" style="text-align:right" title="点击查看近300个交易日走势">'
+      + '<b class="' + mcls + '">' + med + '</b></td>'
+      + '<td style="text-align:right">' + (x.up || 0) + '</td>'
+      + '<td style="text-align:right">' + (x.down || 0) + '</td>'
+      + '<td class="breadth-metric" style="text-align:right" title="点击查看近300个交易日走势">'
+      + ratio + '</td></tr>';
+  });
+  html += '</table><div class="note">成分股名单来自 Tushare 指数成分（月度更新，运行 update_index_member.py 刷新）；'
+    + '中位数为成分股当日涨跌幅的中位数；涨跌比=上涨家数/下跌家数，无下跌时显示“—”。'
+    + '点击涨跌幅中位数或涨跌比可查看近300个交易日走势。</div>';
+  sec.innerHTML = html;
+  sec.style.display = '';
+  sec.querySelectorAll('.breadth-metric').forEach(function(td) {
+    td.addEventListener('click', function() {
+      var tr = td.closest('tr');
+      toggleBreadthChart(tr.getAttribute('data-code'), tr.getAttribute('data-name'));
+    });
+  });
+}
+
+// ---- 指数成分股涨跌统计历史走势：涨跌幅中位数（左轴）+ 涨跌比（右轴） ----
+var _breadthChart = null;
+var _breadthOpenCode = '';
+
+function closeBreadthChart() {
+  if (_breadthChart) { _breadthChart.dispose(); _breadthChart = null; }
+  _breadthOpenCode = '';
+  var wrap = document.getElementById('breadthChartWrap');
+  if (wrap) wrap.style.display = 'none';
+  document.querySelectorAll('#indexBreadthTable tr.breadth-open').forEach(function(tr) {
+    tr.classList.remove('breadth-open');
+  });
+}
+
+function breadthChartOption(points) {
+  var dates = points.map(function(p) { return shortDate(p.trade_date); });
+  var median = points.map(function(p) { return p.median_pct; });
+  var ratio = points.map(function(p) { return p.ratio; });
+  return {
+    grid: { left: 62, right: 64, top: 44, bottom: 44 },
+    legend: { data: ['涨跌幅中位数', '涨跌比'], top: 6, textStyle: { fontSize: 11 } },
+    tooltip: {
+      trigger: 'axis',
+      formatter: function(ps) {
+        if (!ps || !ps.length) return '';
+        var txt = '<b>' + ps[0].axisValue + '</b>';
+        ps.forEach(function(p) {
+          var v = p.value;
+          var val = (v === null || v === undefined) ? '—'
+            : (p.seriesName === '涨跌幅中位数' ? Number(v).toFixed(2) + '%' : Number(v).toFixed(2));
+          txt += '<br/>' + p.marker + p.seriesName + '：' + val;
+        });
+        return txt;
+      }
+    },
+    xAxis: { type: 'category', data: dates, boundaryGap: false,
+      axisLabel: { fontSize: 10, interval: Math.max(0, Math.floor(dates.length / 8) - 1) } },
+    yAxis: [
+      { type: 'value', scale: true, name: '中位数(%)', nameTextStyle: { fontSize: 11 },
+        axisLabel: { fontSize: 10, formatter: function(v) { return v + '%'; } },
+        splitLine: { lineStyle: { color: '#e6eaf0' } } },
+      { type: 'value', scale: true, name: '涨跌比', nameTextStyle: { fontSize: 11 },
+        axisLabel: { fontSize: 10 }, splitLine: { show: false } }
+    ],
+    series: [
+      { name: '涨跌幅中位数', type: 'line', data: median, showSymbol: false, smooth: true,
+        connectNulls: true, lineStyle: { width: 2, color: '#d93025' }, itemStyle: { color: '#d93025' },
+        markLine: { silent: true, symbol: 'none',
+          data: [{ yAxis: 0, lineStyle: { color: '#9aa4b1', type: 'dashed' }, label: { show: false } }] } },
+      { name: '涨跌比', type: 'line', yAxisIndex: 1, data: ratio, showSymbol: false, smooth: true,
+        connectNulls: true, lineStyle: { width: 1.6, color: '#1a73e8' }, itemStyle: { color: '#1a73e8' } }
+    ]
+  };
+}
+
+function toggleBreadthChart(code, name) {
+  if (_breadthOpenCode === code) { closeBreadthChart(); return; }
+  closeBreadthChart();
+  closeKpiChart();
+  closeIndexChart();
+  closeEtfChart();
+  closeCffexChart();
+  _breadthOpenCode = code;
+  var tr = document.querySelector('#indexBreadthTable tr[data-code="' + code + '"]');
+  if (tr) tr.classList.add('breadth-open');
+  document.getElementById('breadthChartWrap').style.display = 'block';
+  document.getElementById('breadthChartTitle').textContent =
+    name + '（' + code + '）近300个交易日走势 加载中…';
+  _breadthChart = echarts.init(document.getElementById('breadthChart'));
+  _breadthChart.showLoading();
+  fetch('/api/market_overview_index_breadth_history?index_code=' +
+        encodeURIComponent(code) + '&days=300')
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (d.error) throw new Error(d.error);
+      if (_breadthOpenCode !== code) return;   // 加载期间已切换
+      _breadthChart.hideLoading();
+      var points = d.points || [];
+      document.getElementById('breadthChartTitle').textContent =
+        name + '（' + code + '）近' + points.length + '个交易日涨跌幅中位数与涨跌比';
+      _breadthChart.setOption(breadthChartOption(points));
+    })
+    .catch(function(e) {
+      if (_breadthChart) _breadthChart.hideLoading();
+      document.getElementById('breadthChartTitle').textContent = name + ' 走势加载失败：' + e.message;
     });
 }
 
@@ -711,6 +871,7 @@ window.addEventListener('resize', function() {
   if (_kpiChart) _kpiChart.resize();
   if (_etfChart) _etfChart.resize();
   if (_cffexChart) _cffexChart.resize();
+  if (_breadthChart) _breadthChart.resize();
   Object.keys(_rowCharts).forEach(function(k) { _rowCharts[k].resize(); });
 });
 

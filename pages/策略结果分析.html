@@ -116,8 +116,8 @@
 </div>
 
 <div class="chart-card">
-  <div class="chart-title" id="chartTitle">各策略选股结果 · 窗口内10日平均最大涨幅 / 平均最大跌幅</div>
-  <div class="chart-hint" id="chartHint">横轴：策略名称　|　纵轴：统计窗口内被该策略选中的股票，在选入后 T+1～T+10 个交易日内最高/最低收盘相对 T 日收盘的最大涨幅（红）、最大跌幅（绿）的算术平均值（%）　|　价格实时取自 stock_daily_t 动态计算；窗口内近期选入、T+10 尚未走完的股票按实际已有未来日计算（tooltip 中区分已满10日/未满10日样本数）　|　点击柱形可查看该策略的选股样本列表，点击样本行展示K线图</div>
+  <div class="chart-title" id="chartTitle">各策略选股结果 · 窗口内10日平均涨跌幅</div>
+  <div class="chart-hint" id="chartHint">横轴：策略名称　|　纵轴：统计窗口内被该策略选中的股票，选入后 10 个交易日的算术平均涨跌幅（%），单柱展示：红涨绿跌　|　价格实时取自 stock_daily_t 动态计算；窗口内近期选入、T+10 尚未走完的股票按实际已有最后一个交易日收盘计算（tooltip 中区分已满10日/未满10日样本数）　|　点击柱形可查看该策略的选股样本列表，点击样本行展示K线图</div>
   <div id="futureTip" style="display:none;color:#b07d2b;font-size:13px;background:#fdf6e3;border:1px solid #f0e0a8;border-radius:6px;padding:8px 12px;margin-bottom:10px;">窗口内选股尚无 T+1 之后的行情数据（最新交易日选入的股票需下一交易日起才可计算），涨跌幅暂显示 N/A。</div>
   <div id="strategyChart"><div class="empty">加载中…</div></div>
   <div class="summary" id="summary"></div>
@@ -171,12 +171,10 @@ function renderChart(d) {
       formatter: function (params) {
         const x = list[params[0].dataIndex];
         return `<b>${x.strategy}</b>` +
-               `<br/><span style="color:#d93025">平均最大涨幅：<b>${pct(x.avg_gain)}</b></span>` +
-               `<br/><span style="color:#0f9d58">平均最大跌幅：<b>${pct(x.avg_down)}</b></span>` +
+               `<br/>平均${_days}日涨跌幅：<b>${pct(x.avg_ret)}</b>` +
                `<br/>选股数：${x.pick_count}（可计算 ${x.sample_count}：已满${_days}日 ${x.full_count} / 未满${_days}日 ${x.partial_count}）`;
       }
     },
-    legend: { top: 0, data: ['平均最大涨幅', '平均最大跌幅'] },
     grid: { left: 60, right: 30, top: 40, bottom: 110 },
     xAxis: {
       type: 'category',
@@ -186,31 +184,32 @@ function renderChart(d) {
     },
     yAxis: {
       type: 'value',
-      name: '平均最大涨/跌幅 (%)',
+      name: '平均涨跌幅 (%)',
       axisLabel: { formatter: '{value}%' }
     },
     series: [
       {
-        name: '平均最大涨幅',
+        name: '平均涨跌幅',
         type: 'bar',
-        data: list.map(x => x.avg_gain),
-        itemStyle: { color: '#d93025' },
-        barMaxWidth: 36,
-        label: {
-          show: true, position: 'top', fontSize: 10, color: '#d93025',
-          formatter: p => (p.value === null || p.value === undefined) ? 'N/A' : Number(p.value).toFixed(1) + '%'
-        }
-      },
-      {
-        name: '平均最大跌幅',
-        type: 'bar',
-        data: list.map(x => x.avg_down),
-        itemStyle: { color: '#0f9d58' },
-        barMaxWidth: 36,
-        label: {
-          show: true, position: 'bottom', fontSize: 10, color: '#0f9d58',
-          formatter: p => (p.value === null || p.value === undefined) ? 'N/A' : Number(p.value).toFixed(1) + '%'
-        }
+        barMaxWidth: 46,
+        // 单柱展示算术平均涨跌幅：红涨绿跌，一个策略只取一个带符号的结果
+        data: list.map(x => {
+          const up = (x.avg_ret !== null && x.avg_ret !== undefined && x.avg_ret >= 0);
+          const color = up ? '#d93025' : '#0f9d58';
+          return {
+            value: x.avg_ret,
+            itemStyle: { color: color },
+            label: {
+              show: true,
+              position: up ? 'top' : 'bottom',
+              fontSize: 10,
+              color: color,
+              formatter: p => (p.value === null || p.value === undefined)
+                ? 'N/A'
+                : (Number(p.value) > 0 ? '+' : '') + Number(p.value).toFixed(1) + '%'
+            }
+          };
+        })
       }
     ]
   });
@@ -224,23 +223,17 @@ function renderChart(d) {
   document.getElementById('futureTip').style.display =
     list.length && list.every(x => x.sample_count === 0) ? 'block' : 'none';
 
-  const withGain = list.filter(x => x.avg_gain !== null && x.avg_gain !== undefined);
+  const withRet = list.filter(x => x.avg_ret !== null && x.avg_ret !== undefined);
   const totalSamples = list.reduce((s, x) => s + (x.pick_count || 0), 0);
-  const posCnt = withGain.filter(x => x.avg_gain > 0).length;
-  const best = withGain.slice().sort((a, b) => b.avg_gain - a.avg_gain)[0];
-  const worst = withGain.slice().sort((a, b) => a.avg_gain - b.avg_gain)[0];
-  // 风险控制视角：平均最大跌幅最浅（最接近0）与最深（最小）
-  const withDown = list.filter(x => x.avg_down !== null && x.avg_down !== undefined);
-  const shallowest = withDown.slice().sort((a, b) => b.avg_down - a.avg_down)[0];
-  const deepest = withDown.slice().sort((a, b) => a.avg_down - b.avg_down)[0];
+  const posCnt = withRet.filter(x => x.avg_ret > 0).length;
+  const best = withRet.slice().sort((a, b) => b.avg_ret - a.avg_ret)[0];
+  const worst = withRet.slice().sort((a, b) => a.avg_ret - b.avg_ret)[0];
   document.getElementById('summary').innerHTML =
     `<div class="item"><span class="label">策略数</span><span class="val">${list.length}</span></div>` +
     `<div class="item"><span class="label">窗口总样本</span><span class="val">${totalSamples}</span></div>` +
-    `<div class="item"><span class="label">正收益策略</span><span class="val">${posCnt}/${withGain.length}</span></div>` +
-    (best ? `<div class="item"><span class="label">涨幅最佳</span><span class="val">${best.strategy} +${Number(best.avg_gain).toFixed(2)}%</span></div>` : '') +
-    (worst ? `<div class="item"><span class="label">涨幅最差</span><span class="val">${worst.strategy} ${Number(worst.avg_gain).toFixed(2)}%</span></div>` : '') +
-    (shallowest ? `<div class="item"><span class="label">回撤最浅</span><span class="val">${shallowest.strategy} ${Number(shallowest.avg_down).toFixed(2)}%</span></div>` : '') +
-    (deepest ? `<div class="item"><span class="label">回撤最深</span><span class="val">${deepest.strategy} ${Number(deepest.avg_down).toFixed(2)}%</span></div>` : '');
+    `<div class="item"><span class="label">正收益策略</span><span class="val">${posCnt}/${withRet.length}</span></div>` +
+    (best ? `<div class="item"><span class="label">平均涨幅最佳</span><span class="val">${best.strategy} +${Number(best.avg_ret).toFixed(2)}%</span></div>` : '') +
+    (worst ? `<div class="item"><span class="label">平均跌幅最大</span><span class="val">${worst.strategy} ${Number(worst.avg_ret).toFixed(2)}%</span></div>` : '');
 }
 
 async function loadAnalysis() {
@@ -248,12 +241,12 @@ async function loadAnalysis() {
   _days = Number(days) || 10;
   // 标题/说明中的统计周期随「统计窗口」联动
   document.getElementById('chartTitle').textContent =
-    '各策略选股结果 · 窗口内' + _days + '日平均最大涨幅 / 平均最大跌幅';
+    '各策略选股结果 · 窗口内' + _days + '日平均涨跌幅';
   document.getElementById('chartHint').textContent =
-    '横轴：策略名称　|　纵轴：统计窗口内被该策略选中的股票，在选入后 T+1～T+' + _days +
-    ' 个交易日内最高/最低收盘相对 T 日收盘的最大涨幅（红）、最大跌幅（绿）的算术平均值（%）' +
+    '横轴：策略名称　|　纵轴：统计窗口内被该策略选中的股票，选入后 ' + _days +
+    ' 个交易日的算术平均涨跌幅（%），单柱展示：红涨绿跌' +
     '　|　价格实时取自 stock_daily_t 动态计算；窗口内近期选入、T+' + _days +
-    ' 尚未走完的股票按实际已有未来日计算（tooltip 中区分已满' + _days + '日/未满' + _days + '日样本数）' +
+    ' 尚未走完的股票按实际已有最后一个交易日收盘计算（tooltip 中区分已满' + _days + '日/未满' + _days + '日样本数）' +
     '　|　点击柱形可查看该策略的选股样本列表，点击样本行展示K线图';
   document.getElementById('strategyChart').innerHTML = '<div class="empty">计算中…</div>';
   document.getElementById('winInfo').textContent = '';

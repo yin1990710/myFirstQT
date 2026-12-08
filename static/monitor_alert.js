@@ -12,7 +12,8 @@
     { v: 'break_support', t: '放量跌破支撑位预警' },
     { v: 'pct_change', t: '涨跌幅异动预警' },
     { v: 'price_break', t: '放量突破固定价格预警' },
-    { v: 'shrink_to_support', t: '股价缩量到达支撑位预警' }
+    { v: 'shrink_to_support', t: '股价缩量到达支撑位预警' },
+    { v: 'near_resistance', t: '股价接近压力位预警' }
   ];
 
   var CSS = [
@@ -143,9 +144,12 @@
       paramsBox.innerHTML = '价格超过 <input id="monPrice" type="number" min="0.01" step="0.01" value="' +
         esc(p.price != null ? p.price : '') + '"> 元 ，涨幅超过 <input id="monPct" type="number" min="0.1" step="0.1" value="' +
         esc(p.pct != null ? p.pct : 3) + '"> %';
+    } else if (type === 'near_resistance') {
+      paramsBox.innerHTML = '收盘价距压力位不超过 <input id="monPct" type="number" min="0.1" step="0.1" value="' +
+        esc(p.pct != null ? p.pct : 2) + '"> %（收盘价≤压力位）';
     } else {
-      paramsBox.innerHTML = '收盘价高于支撑位不超过 <input id="monPct" type="number" min="0.1" step="0.1" value="' +
-        esc(p.pct != null ? p.pct : 3) + '"> %<br>且 成交量小于前 <input id="monN" type="number" min="1" step="1" value="' +
+      paramsBox.innerHTML = '收盘价小于 支撑位×(1+ <input id="monPct" type="number" min="0.1" step="0.1" value="' +
+        esc(p.pct != null ? p.pct : 3) + '"> %)（仅设上限，不限制下限）<br>且 成交量小于前 <input id="monN" type="number" min="1" step="1" value="' +
         esc(p.n != null ? p.n : 5) + '"> 天平均成交量的 <input id="monM" type="number" min="0.1" step="0.1" value="' +
         esc(p.m != null ? p.m : 0.8) + '"> 倍';
     }
@@ -165,6 +169,9 @@
     }
     if (type === 'shrink_to_support') {
       return { pct: val('monPct'), n: val('monN'), m: val('monM') };
+    }
+    if (type === 'near_resistance') {
+      return { pct: val('monPct') };
     }
     return { price: val('monPrice'), pct: val('monPct') };
   }

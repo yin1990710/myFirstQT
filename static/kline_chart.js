@@ -6,9 +6,9 @@ var STRATEGY_KEY = 'kline_strategy_on';
 function readStrategyOn() {
   try { return localStorage.getItem(STRATEGY_KEY) !== '0'; } catch (e) { return true; }
 }
-function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeCtx) {
+function setupDraggableMarkLines(chart, seriesIdx, initTrends, initForecasts, bollCtx, extremeCtx) {
   if (!chart) return;
-  var RES = '#e11d48', SUP = '#2f81f7', TREND = '#a855f7';
+  var RES = '#e11d48', SUP = '#2f81f7', TREND = '#a855f7', FORECAST = '#22d3ee';
   var BAND = 28;              // 抓取带高度（像素）
   var dom = chart.getDom();
   var layer = null, items = [], drag = null;
@@ -16,6 +16,12 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
   var extremeLayer = null, extremeEls = {}, extremeDrag = null;
   // 趋势线（斜线段）：[{s:[日期,价格], e:[日期,价格]}]
   var trends = (initTrends || []).filter(function (t) {
+    return t && t.s && t.e && t.s.length === 2 && t.e.length === 2;
+  }).map(function (t) {
+    return { s: [String(t.s[0]), +t.s[1]], e: [String(t.e[0]), +t.e[1]] };
+  });
+  // 预测线（未来走势）：与趋势线同构，但终点日期可落在未来交易日
+  var forecasts = (initForecasts || []).filter(function (t) {
     return t && t.s && t.e && t.s.length === 2 && t.e.length === 2;
   }).map(function (t) {
     return { s: [String(t.s[0]), +t.s[1]], e: [String(t.e[0]), +t.e[1]] };
@@ -103,6 +109,11 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
       addTrendHandle(ti, 's');
       addTrendHandle(ti, 'e');
     }
+    // 预测线两端拖拽手柄（可拖到未来日期区域）
+    for (var fi = 0; fi < forecasts.length; fi++) {
+      addForecastHandle(fi, 's');
+      addForecastHandle(fi, 'e');
+    }
     positionExtremes();   // 最高/最低点标签
     console.log('[sr-drag] 覆盖层=' + items.length);
   }
@@ -125,7 +136,24 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
     h.addEventListener('pointerdown', function (ev) {
       ev.preventDefault(); ev.stopPropagation();
       var info = this._trend;
-      trendDrag = { idx: info.idx, end: info.end, mode: 'end' };
+      trendDrag = { list: trends, idx: info.idx, end: info.end, mode: 'end', seriesPrefix: 'trend-' };
+    });
+    layer.appendChild(h);
+  }
+  // 预测线端点手柄：菱形点，颜色与预测线一致
+  function addForecastHandle(fi, end) {
+    var p = trendPointPx(forecasts[fi], end);
+    if (!p) return;
+    var h = document.createElement('div');
+    h.style.cssText = 'position:absolute;left:' + p[0] + 'px;top:' + p[1] + 'px;width:11px;height:11px;' +
+                      'margin:-5.5px 0 0 -5.5px;border-radius:2px;background:' + FORECAST + ';' +
+                      'border:2px solid #fff;box-shadow:0 0 4px rgba(0,0,0,.6);cursor:move;' +
+                      'pointer-events:auto;transform:rotate(45deg);';
+    h._forecast = { idx: fi, end: end };
+    h.addEventListener('pointerdown', function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      var info = this._forecast;
+      trendDrag = { list: forecasts, idx: info.idx, end: info.end, mode: 'end', seriesPrefix: 'forecast-' };
     });
     layer.appendChild(h);
   }
@@ -243,7 +271,13 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
       positionExtremes();
       return;
     }
-    if (trendDrag) { trendDrag = null; applyAll(); return; }
+    if (trendDrag) {
+      var wasForecast = trendDrag.seriesPrefix === 'forecast-';
+      trendDrag = null;
+      applyAll();
+      if (wasForecast) saveForecastLines();
+      return;
+    }
     if (!drag) return;
     var idx = drag.dataIdx;
     drag = null;
@@ -260,7 +294,8 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
   }
   function onTrendMove(ev) {
     if (chart.isDisposed && chart.isDisposed()) { trendDrag = null; return; }
-    var t = trends[trendDrag.idx];
+    var list = trendDrag.list || trends;
+    var t = list[trendDrag.idx];
     if (!t) { trendDrag = null; return; }
     var g = gridRect();
     if (!g) return;
@@ -289,7 +324,8 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
       t.s = [dates[ns], +(trendDrag.s0[1] + dp).toFixed(2)];
       t.e = [dates[ne], +(trendDrag.e0[1] + dp).toFixed(2)];
     }
-    chart.setOption({ series: [{ id: 'trend-' + trendDrag.idx,
+    var prefix = trendDrag.seriesPrefix || 'trend-';
+    chart.setOption({ series: [{ id: prefix + trendDrag.idx,
       data: [[t.s[0], t.s[1]], [t.e[0], t.e[1]]] }] });
     build();
     ev.preventDefault();
@@ -297,9 +333,17 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
   // 拖动线身：整体平移
   chart.getZr().on('mousedown', function (e) {
     if (e.which && e.which !== 1) return;
+    var fi = hitForecast(e.offsetX, e.offsetY);
+    if (fi >= 0) {
+      trendDrag = { list: forecasts, idx: fi, mode: 'move', seriesPrefix: 'forecast-',
+                    startX: e.offsetX, startY: e.offsetY,
+                    s0: forecasts[fi].s.slice(), e0: forecasts[fi].e.slice() };
+      return;
+    }
     var idx = hitTrend(e.offsetX, e.offsetY);
     if (idx < 0) return;
-    trendDrag = { idx: idx, mode: 'move', startX: e.offsetX, startY: e.offsetY,
+    trendDrag = { list: trends, idx: idx, mode: 'move', seriesPrefix: 'trend-',
+                  startX: e.offsetX, startY: e.offsetY,
                   s0: trends[idx].s.slice(), e0: trends[idx].e.slice() };
   });
 
@@ -371,6 +415,17 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
       showSymbol: false, silent: true, z: 5,
       lineStyle: { color: TREND, width: 1.6, type: 'solid' },
       itemStyle: { color: TREND }
+    };
+  }
+  // 预测线：虚线，与历史趋势线区分
+  function forecastSeries(t, i) {
+    return {
+      id: 'forecast-' + i, name: '__forecast__', type: 'line',
+      data: [[t.s[0], t.s[1]], [t.e[0], t.e[1]]],
+      xAxisIndex: 0, yAxisIndex: 0,
+      showSymbol: false, silent: true, z: 6,
+      lineStyle: { color: FORECAST, width: 1.8, type: 'dashed' },
+      itemStyle: { color: FORECAST }
     };
   }
   // 叠加指数 MA5（key → {label, color, dates, ma5}），按个股首日收盘归一化后画在同一价格轴
@@ -447,9 +502,11 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
     if (chart.__bollOn && chart.__setBoll) { chart.__setBoll(true); return; }
     var opt = chart.getOption();
     var series = (opt.series || []).filter(function (s) {
-      return s.name !== '__trend__' && String(s.id || '').indexOf('idx-') !== 0;
+      return s.name !== '__trend__' && s.name !== '__forecast__' &&
+             String(s.id || '').indexOf('idx-') !== 0;
     });
     trends.forEach(function (t, i) { series.push(trendSeries(t, i)); });
+    forecasts.forEach(function (t, i) { series.push(forecastSeries(t, i)); });
     Object.keys(indexOverlays).forEach(function (k) {
       var s = overlaySeries(k);
       if (s) series.push(s);
@@ -458,7 +515,7 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
     applyOverlayAxis(series);
     build();
   }
-  if (trends.length) applyAll();   // 初始渲染：把数据库中保存的趋势线画上
+  if (trends.length || forecasts.length) applyAll();   // 初始渲染：把数据库中保存的趋势线/预测线画上
   chart.__setIndexOverlay = function (key, cfg) {
     if (!cfg) delete indexOverlays[key];
     else indexOverlays[key] = cfg;
@@ -469,9 +526,35 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
     trends.splice(idx, 1);
     applyAll();
   }
+  function removeForecast(idx) {
+    if (idx < 0 || idx >= forecasts.length) return;
+    forecasts.splice(idx, 1);
+    applyAll();
+    saveForecastLines();
+  }
   chart.__trendLines = function () {
     return trends.map(function (t) { return { s: [t.s[0], t.s[1]], e: [t.e[0], t.e[1]] }; });
   };
+  chart.__forecastLines = function () {
+    return forecasts.map(function (t) { return { s: [t.s[0], t.s[1]], e: [t.e[0], t.e[1]] }; });
+  };
+  // 预测线即时保存（新增/删除/拖动结束后调用）；ctx 由浮层在成功读取数据库后注入
+  chart.__setForecastCtx = function (ctx) { chart.__forecastCtx = ctx || null; };
+  function saveForecastLines() {
+    var ctx = chart.__forecastCtx;
+    if (!ctx || !ctx.code || !ctx.lineApi) return;
+    if (chart.isDisposed && chart.isDisposed()) return;
+    try {
+      fetch(ctx.lineApi, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: ctx.code, forecast_lines: chart.__forecastLines() })
+      }).then(function (r) { if (!r.ok) console.warn('[forecast-lines] 保存失败 HTTP ' + r.status); })
+        .catch(function (err) { console.warn('[forecast-lines] 保存失败', err); });
+    } catch (err) {
+      console.warn('[forecast-lines] 保存失败', err);
+    }
+  }
 
   // ---- BOLL 布林线模式：显示上/中/下轨，隐藏均线与压力/支撑/趋势线 ----
   function bollLineSeries(id, name, data, color) {
@@ -489,7 +572,8 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
     var opt = chart.getOption();
     var series = (opt.series || []).filter(function (s) {
       var id = String(s.id || '');
-      return s.name !== '__trend__' && id.indexOf('idx-') !== 0 && id.indexOf('boll-') !== 0;
+      return s.name !== '__trend__' && s.name !== '__forecast__' &&
+             id.indexOf('idx-') !== 0 && id.indexOf('boll-') !== 0;
     });
     series = series.map(function (s) {
       if (s.name === 'MA5') s.data = on ? [] : ((bollCtx && bollCtx.ma5) || []);
@@ -509,6 +593,7 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
       series.push(bollLineSeries('boll-low', 'BOLL下轨', b.lower, '#2f81f7'));
     } else {
       trends.forEach(function (t, i) { series.push(trendSeries(t, i)); });
+      forecasts.forEach(function (t, i) { series.push(forecastSeries(t, i)); });
     }
     chart.setOption({ series: series }, { replaceMerge: ['series'] });
     applyOverlayAxis(series);
@@ -582,6 +667,47 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
   }
   chart.__trendBegin = beginTrend;
 
+  // 点击「+预测画线」：以最后收盘价为起点，按最近走势外推生成一条未来预测线
+  function beginForecast() {
+    if (chart.isDisposed && chart.isDisposed()) return;
+    // 预测线需要未来交易日槽位，首次使用时自动在 category 轴末尾补足
+    if (typeof chart.__extendFutureDates === 'function') chart.__extendFutureDates(60);
+    var opt = chart.getOption();
+    var dts = (opt.xAxis && opt.xAxis[0] && opt.xAxis[0].data) || [];
+    var kd = (opt.series && opt.series[0] && opt.series[0].data) || [];
+    if (!dts.length || !kd.length) { showHint('当前没有可用的K线数据', 2500); return; }
+    var lastIdx = Math.min(kd.length, dts.length) - 1;
+    while (lastIdx > 0 && !(kd[lastIdx] && kd[lastIdx].length >= 2 && isFinite(+kd[lastIdx][1]))) lastIdx--;
+    var last = kd[lastIdx];
+    if (!last || last.length < 2 || !isFinite(+last[1])) { showHint('当前没有可用的收盘价', 2500); return; }
+    var lastClose = +last[1];
+    if (!(lastClose > 0)) return;
+    // 最近 10 个交易日的收盘斜率，外推到未来第 20 个交易日
+    var back = Math.min(10, lastIdx);
+    var base = (back > 0 && kd[lastIdx - back] && isFinite(+kd[lastIdx - back][1]))
+             ? +kd[lastIdx - back][1] : lastClose;
+    var step = (lastClose - base) / (back || 1);
+    var endIdx = Math.min(dts.length - 1, lastIdx + 20);
+    if (endIdx <= lastIdx) { showHint('未来交易日槽位不足', 2500); return; }
+    var endPrice = +(lastClose + step * (endIdx - lastIdx)).toFixed(2);
+    if (!isFinite(endPrice) || endPrice <= 0) endPrice = +lastClose.toFixed(2);
+    var seg = { s: [dts[lastIdx], +lastClose.toFixed(2)], e: [dts[endIdx], endPrice] };
+    // 已存在相同预测线时整体小幅偏移，避免多条完全重叠
+    var off = 0;
+    var near = function (t, o) {
+      return t.s[0] === seg.s[0] && t.e[0] === seg.e[0] &&
+             Math.abs(t.s[1] - (seg.s[1] + o)) < 0.005 && Math.abs(t.e[1] - (seg.e[1] + o)) < 0.005;
+    };
+    while (forecasts.some(function (t) { return near(t, off); })) off += Math.max(lastClose * 0.005, 0.01);
+    seg.s[1] = +(seg.s[1] + off).toFixed(2);
+    seg.e[1] = +(seg.e[1] + off).toFixed(2);
+    forecasts.push(seg);
+    applyAll();
+    saveForecastLines();
+    showHint('已生成未来预测线：拖动端点调整走势，右键可删除', 4500);
+  }
+  chart.__forecastBegin = beginForecast;
+
   // 点到线段的距离（像素）
   function segDist(px, py, x1, y1, x2, y2) {
     var dx = x2 - x1, dy = y2 - y1;
@@ -591,24 +717,26 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
     var cx = x1 + t * dx, cy = y1 + t * dy;
     return Math.sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
   }
-  function hitTrend(px, py) {
+  function hitLines(list, px, py) {
     var best = -1, bestD = 9;
-    for (var i = 0; i < trends.length; i++) {
-      var p1 = chart.convertToPixel({ xAxisIndex: 0, yAxisIndex: 0 }, [trends[i].s[0], trends[i].s[1]]);
-      var p2 = chart.convertToPixel({ xAxisIndex: 0, yAxisIndex: 0 }, [trends[i].e[0], trends[i].e[1]]);
+    for (var i = 0; i < list.length; i++) {
+      var p1 = chart.convertToPixel({ xAxisIndex: 0, yAxisIndex: 0 }, [list[i].s[0], list[i].s[1]]);
+      var p2 = chart.convertToPixel({ xAxisIndex: 0, yAxisIndex: 0 }, [list[i].e[0], list[i].e[1]]);
       if (!p1 || !p2 || p1.length < 2 || p2.length < 2) continue;
       var d = segDist(px, py, p1[0], p1[1], p2[0], p2[1]);
       if (d < bestD) { bestD = d; best = i; }
     }
     return best;
   }
+  function hitTrend(px, py) { return hitLines(trends, px, py); }
+  function hitForecast(px, py) { return hitLines(forecasts, px, py); }
 
   var trendMenu = null;
   function hideTrendMenu() {
     if (trendMenu && trendMenu.parentNode) trendMenu.parentNode.removeChild(trendMenu);
     trendMenu = null;
   }
-  function showTrendMenu(nativeEv, px, py, idx) {
+  function showTrendMenu(nativeEv, px, py, idx, kind) {
     hideTrendMenu();
     trendMenu = document.createElement('div');
     trendMenu.style.cssText = 'position:fixed;z-index:3000;background:#1b2430;border:1px solid #2f3a48;' +
@@ -622,14 +750,15 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
     trendMenu.style.left = cx + 'px';
     trendMenu.style.top = cy + 'px';
     var item = document.createElement('div');
-    item.textContent = '删除这条线';
+    item.textContent = kind === 'forecast' ? '删除这条预测线' : '删除这条线';
     item.style.cssText = 'padding:6px 16px;cursor:pointer;white-space:nowrap;';
     item.addEventListener('mouseenter', function () { item.style.background = '#243141'; });
     item.addEventListener('mouseleave', function () { item.style.background = ''; });
     item.addEventListener('pointerdown', function (e2) {
       e2.stopPropagation(); e2.preventDefault();
       hideTrendMenu();
-      removeTrend(idx);
+      if (kind === 'forecast') removeForecast(idx);
+      else removeTrend(idx);
     });
     trendMenu.appendChild(item);
     document.body.appendChild(trendMenu);
@@ -645,8 +774,10 @@ function setupDraggableMarkLines(chart, seriesIdx, initTrends, bollCtx, extremeC
   chart.getZr().on('contextmenu', function (e) {
     var native = (e && e.event) || e;
     if (native && native.preventDefault) native.preventDefault();
+    var fi = hitForecast(e.offsetX, e.offsetY);
+    if (fi >= 0) { showTrendMenu(native, e.offsetX, e.offsetY, fi, 'forecast'); return; }
     var idx = hitTrend(e.offsetX, e.offsetY);
-    if (idx >= 0) showTrendMenu(native, e.offsetX, e.offsetY, idx);
+    if (idx >= 0) showTrendMenu(native, e.offsetX, e.offsetY, idx, 'trend');
   });
 
   // 右键菜单（删除当前线）
@@ -749,7 +880,7 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     ...k, vol: vols[i],
     amount: amounts ? amounts[i] : null,   // 千元
   }));
-  const dates = rows.map(k => k.date);
+  let dates = rows.map(k => k.date);
   const candle = rows.map(k => k.ohlc);
   // 趋势线（斜线段）：来自数据库保存的 {s:[日期,价格], e:[日期,价格]}
   const initTrends = (function () {
@@ -759,6 +890,49 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     }).map(function (t) {
       return { s: [String(t.s[0]), +t.s[1]], e: [String(t.e[0]), +t.e[1]] };
     }).filter(function (t) { return isFinite(t.s[1]) && isFinite(t.e[1]); });
+  })();
+  // 预测线（未来走势）：结构同趋势线，终点可位于未来交易日
+  const initForecasts = (function () {
+    const raw = (srLevels && Array.isArray(srLevels.forecast_lines)) ? srLevels.forecast_lines : [];
+    return raw.filter(function (t) {
+      return t && Array.isArray(t.s) && Array.isArray(t.e) && t.s.length === 2 && t.e.length === 2;
+    }).map(function (t) {
+      return { s: [String(t.s[0]), +t.s[1]], e: [String(t.e[0]), +t.e[1]] };
+    }).filter(function (t) { return isFinite(t.s[1]) && isFinite(t.e[1]); });
+  })();
+  // 未来交易日（工作日）序列：用于在 category 轴末尾留出预测绘制空间
+  function futureTradingDates(fromDate, n) {
+    const out = [];
+    const d = new Date(fromDate + 'T00:00:00');
+    if (isNaN(d.getTime())) return out;
+    const ymd = function (x) {
+      return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') +
+             '-' + String(x.getDate()).padStart(2, '0');
+    };
+    while (out.length < n) {
+      d.setDate(d.getDate() + 1);
+      const w = d.getDay();
+      if (w === 0 || w === 6) continue;
+      out.push(ymd(d));
+    }
+    return out;
+  }
+  let futureSlots = 0;
+  // 已有保存的预测线时，先补足未来槽位，保证重启/切换股票后能正确回显
+  (function prepareFutureAxis() {
+    if (!initForecasts.length || !dates.length) return;
+    const lastDate = dates[dates.length - 1];
+    let maxEnd = lastDate;
+    initForecasts.forEach(function (t) {
+      [t.s[0], t.e[0]].forEach(function (d) { if (d > maxEnd) maxEnd = d; });
+    });
+    if (maxEnd <= lastDate) return;
+    let extra = futureTradingDates(lastDate, 60);
+    while (extra.length && extra[extra.length - 1] < maxEnd) {
+      extra = extra.concat(futureTradingDates(extra[extra.length - 1], 60));
+    }
+    dates = dates.concat(extra);
+    futureSlots = extra.length;
   })();
   // MA5 / MA30：收盘价简单移动平均（不足周期前置 null）
   function calcMA(period) {
@@ -1064,7 +1238,16 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
       chart.setOption({ title: { text: titleText() } });
     }
   };
-  setupDraggableMarkLines(chart, 0, initTrends, {
+  // 运行时追加未来交易日槽位（首次点击【+预测画线】时调用）
+  chart.__extendFutureDates = function (count) {
+    if (futureSlots > 0 || !dates.length || (chart.isDisposed && chart.isDisposed())) return;
+    const extra = futureTradingDates(dates[dates.length - 1], count && count > 0 ? count : 60);
+    if (!extra.length) return;
+    dates = dates.concat(extra);
+    futureSlots = extra.length;
+    chart.setOption({ xAxis: [{ data: dates }, { data: dates }] });
+  };
+  setupDraggableMarkLines(chart, 0, initTrends, initForecasts, {
     ma5: ma5, ma30: ma30, markLineData: markLineData, boll: boll,
     onToggle: function (on) {
       bollOn = on;
@@ -1316,15 +1499,20 @@ function ensureTitleStyle() {
   var st = document.createElement('style');
   st.id = TITLE_STYLE_ID;
   st.textContent =
-    '.km-ind-panel{display:flex;flex-wrap:wrap;align-items:center;gap:4px;' +
-    'width:fit-content;max-width:calc(100% - 28px);margin:8px auto 0;' +
+    '.km-ind-panel{display:flex;flex-wrap:wrap;align-items:center;gap:6px;' +
+    'width:auto;max-width:calc(100% - 28px);margin:8px 14px 0;' +
     'padding:4px 10px;border-radius:8px;background:rgba(22,26,34,.55);' +
     'border:1px solid rgba(255,255,255,.14);box-shadow:0 4px 14px rgba(0,0,0,.25);' +
     '-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);' +
     'font-size:12px;line-height:1.5;flex-shrink:0;}' +
+    '.km-ind-panel .km-ind-panel-title{color:#e6e9ef;font-size:14px;font-weight:600;' +
+    'white-space:nowrap;margin-right:4px;}' +
+    '.km-ind-panel .km-ind-panel-right{display:flex;flex-wrap:wrap;align-items:center;' +
+    'gap:4px;margin-left:auto;justify-content:flex-end;min-width:0;}' +
     '.km-ind-panel .km-ind-panel-lb{color:rgba(255,255,255,.6);font-size:11px;' +
     'margin-right:2px;white-space:nowrap;}' +
-    '.km-ind-panel .km-ind-panel-tags{display:flex;flex-wrap:wrap;gap:4px;}' +
+    '.km-ind-panel .km-ind-panel-tags{display:flex;flex-wrap:wrap;gap:4px;' +
+    'justify-content:flex-end;min-width:0;}' +
     '.km-ind-panel .km-ind-panel-tag{display:inline-block;padding:1px 7px;' +
     'border-radius:9px;font-size:11px;line-height:16px;white-space:nowrap;' +
     'color:#e8edf5;background:rgba(255,255,255,.1);' +
@@ -1335,33 +1523,39 @@ function escapeTitleHtml(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-// 渲染浮层标题：行业板块小浮层固定在标题栏上方（与功能栏分行），标题仍显示名称+代码。
-// industry 支持字符串或数组，最多展示 10 个标签。
+// 渲染浮层标题：标题并入行业标签栏最左端（同一行），功能按钮行不再重复显示标题。
+// industry 支持字符串或数组，最多展示 10 个标签；无行业数据时该行只显示标题。
 function renderTitle(el, name, code, industry) {
   if (!el) return;
   ensureTitleStyle();
-  el.textContent = (name ? name + ' ' : '') + (code || '');
+  var text = (name ? name + ' ' : '') + (code || '');
+  el.textContent = text;         // 保留原元素文本，兼容外部读取
   var card = el.closest ? el.closest('.kline-modal-card') : null;
-  if (!card) return;
+  if (!card) { el.style.display = ''; return; }   // 非浮层场景保持原样
+  el.style.display = 'none';     // 标题已并入行业标签栏，原位置隐藏
+  var head = el.closest('.kline-modal-head');
+  if (head) head.style.justifyContent = 'flex-end';   // 标题隐藏后功能按钮靠右
+
   var panel = card.querySelector('.km-ind-panel');
+  if (!panel) {
+    panel = document.createElement('div');
+    panel.className = 'km-ind-panel';
+    card.insertBefore(panel, card.firstChild);   // 独立成行，位于功能栏上方
+  }
   var list = Array.isArray(industry) ? industry : (industry ? [industry] : []);
   list = list.filter(function (s) { return s != null && String(s).trim(); })
              .map(function (s) { return String(s).trim(); })
              .slice(0, 10);
-  if (!list.length) {
-    if (panel) panel.remove();
-    return;
+  var html = '<span class="km-ind-panel-title">' + escapeTitleHtml(text) + '</span>';
+  if (list.length) {
+    var tags = list.map(function (nm) {
+      return '<span class="km-ind-panel-tag">' + escapeTitleHtml(nm) + '</span>';
+    }).join('');
+    html += '<span class="km-ind-panel-right">' +
+      '<span class="km-ind-panel-lb">行业板块</span>' +
+      '<span class="km-ind-panel-tags">' + tags + '</span></span>';
   }
-  if (!panel) {
-    panel = document.createElement('div');
-    panel.className = 'km-ind-panel';
-    card.insertBefore(panel, card.firstChild);   // 独立成行，位于标题栏上方
-  }
-  var tags = list.map(function (nm) {
-    return '<span class="km-ind-panel-tag">' + escapeTitleHtml(nm) + '</span>';
-  }).join('');
-  panel.innerHTML = '<span class="km-ind-panel-lb">行业板块</span>' +
-    '<span class="km-ind-panel-tags">' + tags + '</span>';
+  panel.innerHTML = html;
 }
 
 // ---- 均线斜率测量卡片（+测斜率，全站统一） ----
