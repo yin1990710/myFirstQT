@@ -398,7 +398,7 @@ CREATE TABLE `my_stock_t` (
   `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_account_stock` (`account`,`ts_code`)
-) ENGINE=InnoDB AUTO_INCREMENT=170 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户股票池表';
+) ENGINE=InnoDB AUTO_INCREMENT=173 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户股票池表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -584,6 +584,32 @@ CREATE TABLE `stock_dfcf_industry_t` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
+-- Table structure for table `stock_holders_t`
+--
+
+DROP TABLE IF EXISTS `stock_holders_t`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `stock_holders_t` (
+  `ts_code` varchar(12) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '股票代码',
+  `ann_date` varchar(8) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '公告日期',
+  `end_date` varchar(8) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '报告期',
+  `holder_scope` varchar(10) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'float' COMMENT '股东口径: total=十大股东, float=十大流通股东',
+  `holder_name` varchar(200) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '股东名称',
+  `hold_amount` decimal(20,4) DEFAULT NULL COMMENT '持有数量(股)',
+  `hold_ratio` decimal(10,4) DEFAULT NULL COMMENT '占总股本比例(%)',
+  `hold_float_ratio` decimal(10,4) DEFAULT NULL COMMENT '占流通股本比例(%)',
+  `hold_change` decimal(20,4) DEFAULT NULL COMMENT '持有数量变动(股)',
+  `holder_type` varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '股东类型',
+  `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '数据更新时间',
+  PRIMARY KEY (`ts_code`,`end_date`,`holder_scope`,`holder_name`),
+  KEY `idx_end_date` (`end_date`),
+  KEY `idx_ts_code` (`ts_code`),
+  KEY `idx_scope` (`holder_scope`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='十大流通股东';
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
 -- Table structure for table `stock_index_daily_t`
 --
 
@@ -743,7 +769,7 @@ CREATE TABLE `stock_monitor_rule_t` (
   PRIMARY KEY (`id`),
   KEY `idx_ts_code` (`ts_code`),
   KEY `idx_valid` (`start_date`,`end_date`)
-) ENGINE=InnoDB AUTO_INCREMENT=39 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='股票监控预警规则表';
+) ENGINE=InnoDB AUTO_INCREMENT=41 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='股票监控预警规则表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -865,7 +891,7 @@ CREATE TABLE `task_run_log_t` (
   KEY `idx_run_date` (`run_date`),
   KEY `idx_script` (`script_name`),
   KEY `idx_source` (`source`)
-) ENGINE=InnoDB AUTO_INCREMENT=43025 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务运行监控表(每日定时任务执行记录)';
+) ENGINE=InnoDB AUTO_INCREMENT=43273 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务运行监控表(每日定时任务执行记录)';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -935,4 +961,4 @@ CREATE TABLE `user_stock_trade_t` (
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2026-12-09 22:47:56
+-- Dump completed on 2026-12-09 23:29:25

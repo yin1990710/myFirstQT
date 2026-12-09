@@ -217,6 +217,12 @@
     <option value="70|85">70-85</option>
     <option value="85|">85以上</option>
   </select>
+  <label>社保持股</label>
+  <select id="fSs">
+    <option value="">全部</option>
+    <option value="1">是</option>
+    <option value="0">否</option>
+  </select>
   <button id="queryBtn">查询</button>
   <button class="reset" id="resetBtn">重置</button>
   <button id="fixBtn" class="fix">固定查询条件</button>
@@ -296,6 +302,7 @@ const fDv = document.getElementById('fDv');
 const fTr = document.getElementById('fTr');
 const fAmt = document.getElementById('fAmt');
 const fSss = document.getElementById('fSss');
+const fSs = document.getElementById('fSs');
 const queryBtn = document.getElementById('queryBtn');
 const resetBtn = document.getElementById('resetBtn');
 const fixBtn = document.getElementById('fixBtn');
@@ -324,7 +331,7 @@ function getQueryConditions() {
     code: codeInput.value.trim(),
     date: dateInput.value,
     fMv: fMv.value, fDv: fDv.value, fTr: fTr.value,
-    fAmt: fAmt.value, fSss: fSss.value,
+    fAmt: fAmt.value, fSss: fSss.value, fSs: fSs.value,
   };
 }
 function applyQueryConditions(c) {
@@ -336,6 +343,7 @@ function applyQueryConditions(c) {
   if (c.fTr != null) fTr.value = c.fTr;
   if (c.fAmt != null) fAmt.value = c.fAmt;
   if (c.fSss != null) fSss.value = c.fSss;
+  if (c.fSs != null) fSs.value = c.fSs;
 }
 function saveFixedConditions() {
   try { localStorage.setItem(FIX_KEY, JSON.stringify(getQueryConditions())); } catch(e) {}
@@ -410,6 +418,7 @@ function renderHead() {
 function getFiltered() {
   const kw = codeInput.value.trim().toLowerCase();
   const mv = fMv.value, dv = fDv.value, tr = fTr.value, amt = fAmt.value, sss = fSss.value;
+  const ss = fSs.value;
   let data = allData.filter(r => {
     if (kw) {
       const code = (r.ts_code || '').toLowerCase();
@@ -421,6 +430,8 @@ function getFiltered() {
     if (!inRange(r.turnover_rate_f, tr)) return false;
     if (!inRange(r.amount_yi, amt)) return false;
     if (!inRange(r.short_strength_score, sss)) return false;
+    if (ss === '1' && !r.has_social_security) return false;
+    if (ss === '0' && r.has_social_security) return false;
     return true;
   });
   // 排序：null 排末尾
@@ -686,11 +697,12 @@ async function loadKline(code){
     const d = await fetch('/api/kline?code=' + encodeURIComponent(code)).then(r => r.json());
     if(d.error){ klineModalBody.innerHTML = `<div class="kline-loading">${d.error}</div>`; return; }
     if (_klineModalCode !== code) return;   // 已切换到其他股票则忽略
-    // 统一组件：标题 + 悬浮行业板块标签
+    // 统一组件：标题 + 悬浮行业板块标签 + 股东标签（如社保持股）
     if (window.KlineChart && KlineChart.renderTitle) {
       KlineChart.renderTitle(klineModalTitle, d.stock_name || _klineModalName, code,
-                             d.industries || d.industry || '');
+                             d.industries || d.industry || '', d.holder_tags || []);
     }
+    if (window.AddToPool && AddToPool.refresh) AddToPool.refresh(null, code);
     _klineModalDate = (d.klines && d.klines.length) ? d.klines[d.klines.length - 1].date : '';
     // 优先读取数据库保存的压力/支撑位（读取成功才允许关闭时回写）
     let sr = null, srLoaded = false;
@@ -822,12 +834,12 @@ async function doQuery() {
 queryBtn.addEventListener('click', doQuery);
 dateInput.addEventListener('change', doQuery);
 // 代码框 + 4 个下拉框：前端即时过滤（不重新请求）
-[codeInput, fMv, fDv, fTr, fAmt, fSss].forEach(el => {
+[codeInput, fMv, fDv, fTr, fAmt, fSss, fSs].forEach(el => {
   el.addEventListener('input', () => { if (allData.length) { curPage = 1; renderBody(); } });
   el.addEventListener('change', () => { if (allData.length) { curPage = 1; renderBody(); } });
 });
 resetBtn.addEventListener('click', () => {
-  codeInput.value = ''; fMv.value = ''; fDv.value = ''; fTr.value = ''; fAmt.value = ''; fSss.value = '';
+  codeInput.value = ''; fMv.value = ''; fDv.value = ''; fTr.value = ''; fAmt.value = ''; fSss.value = ''; fSs.value = '';
   if (allData.length) { curPage = 1; renderBody(); }
 });
 // 固定查询条件：点击切换固定/取消固定

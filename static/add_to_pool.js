@@ -12,6 +12,20 @@
       b.textContent = '+我的股票池';
       b.disabled = false;
     },
+    // 初始化按钮状态：已在股票池中则显示【已加入】
+    refresh: function (btn, code) {
+      var b = btn || document.getElementById('addToPoolBtn');
+      if (!b || !code) return;
+      fetch('/api/my_stocks/check?ts_code=' + encodeURIComponent(code))
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (d && d.in_pool) {
+            b.textContent = '已加入';
+            b.classList.add('added');
+          }
+        })
+        .catch(function () {});
+    },
     // opts: { ts_code, stock_name, trade_date(YYYY-MM-DD 或 YYYYMMDD), button }
     add: function (opts) {
       opts = opts || {};
@@ -41,7 +55,7 @@
             throw new Error((res.d && res.d.error) || '加入失败');
           }
           if (btn) {
-            btn.textContent = '✓ 已加入';
+            btn.textContent = '已加入';
             btn.classList.add('added');
           }
         })

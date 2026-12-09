@@ -497,6 +497,18 @@ def api_my_stocks():
     return jsonify(result)
 
 
+@app.route('/api/my_stocks/check')
+def api_my_stocks_check():
+    """检查股票是否已在当前账号的股票池中（K线浮层初始化按钮状态用）。"""
+    account = request.args.get('account') or session.get('account') or ''
+    ts_code = (request.args.get('ts_code') or '').strip().upper()
+    if not account or not ts_code:
+        return jsonify({'ok': True, 'in_pool': False})
+    rows = query_db("SELECT 1 AS n FROM my_stock_t WHERE account=%s AND ts_code=%s LIMIT 1",
+                    (account, ts_code))
+    return jsonify({'ok': True, 'in_pool': bool(rows)})
+
+
 @app.route('/api/my_stocks/add', methods=['POST'])
 def api_my_stocks_add():
     """批量将股票加入用户股票池。
@@ -549,7 +561,7 @@ def stock_detail_page():
 
 # ---------- 智能分析（stock_analyzer 个股多维度分析报告） ----------
 ANALYZER_DIR = os.path.join(PAGE_DIR, 'stock_analyzer')
-# stock_analyzer 包目录（analyze.py 为 CLI 入口，需 Python 3.12+ 运行）
+# stock_analyzer 包目录（analyze.py 为 CLI 入口，使用项目 .venv 解释器运行）
 ANALYZER_PKG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stock_analyzer')
 
 # 智能分析输入：股票代码格式（600577 / sh600577 / 600577.SH，大小写均可）
@@ -896,6 +908,17 @@ def api_stock_list():
         return jsonify({'error': '数据库连接失败'}), 500
     def _yi(v, divisor):  # 千元/万元 → 亿元（保留1位）
         return round(v / divisor, 1) if v is not None else None
+    # 最新报告期十大股东/十大流通股东中是否有社保基金持股（供前端筛选）
+    try:
+        ss_rows = query_db("""
+            SELECT DISTINCT h.ts_code FROM stock_holders_t h
+            JOIN (SELECT ts_code, MAX(end_date) AS md FROM stock_holders_t GROUP BY ts_code) m
+              ON m.ts_code = h.ts_code AND m.md = h.end_date
+            WHERE h.holder_type LIKE '%%社保%%' OR h.holder_name LIKE '%%社保%%'
+        """) or []
+        ss_set = {r['ts_code'] for r in ss_rows}
+    except Exception:
+        ss_set = set()
     items = [{
         'ts_code':              r['ts_code'],
         'stock_name':           r['stock_name'],
@@ -913,6 +936,7 @@ def api_stock_list():
         'circ_mv_yi':           _yi(r['circ_mv'], 10000),
         'dv_ttm':               r['dv_ttm'],
         'industries':           r.get('industries', ''),
+        'has_social_security':  r['ts_code'] in ss_set,
     } for r in rows]
     return jsonify({'trade_date': date, 'count': len(items), 'items': items})
 
@@ -3546,6 +3570,20 @@ def api_kline():
         "ORDER BY id LIMIT 10", (code,))
     industries = [r['board_name'] for r in ind_rows] if ind_rows else []
     industry = industries[0] if industries else None
+    # 十大股东/十大流通股东中是否有社保基金持股（用于 K 线行业标签栏）
+    holder_tags = []
+    try:
+        holder_rows = query_db("""
+            SELECT 1 AS n FROM stock_holders_t
+            WHERE ts_code = %s
+              AND end_date = (SELECT MAX(end_date) FROM stock_holders_t WHERE ts_code = %s)
+              AND (holder_type LIKE '%%社保%%' OR holder_name LIKE '%%社保%%')
+            LIMIT 1
+        """, (code, code))
+        if holder_rows:
+            holder_tags.append('社保持股')
+    except Exception:
+        holder_tags = []
     klines, vols, amounts = [], [], []
     for r in rows:
         klines.append({
@@ -3566,6 +3604,7 @@ def api_kline():
         'basic': basic,
         'industry': industry,
         'industries': industries,
+        'holder_tags': holder_tags,
         'marks': [{'date': _fmt_date(m['selected_date']),
                    'strategy': m['strategy']} for m in marks],
     })

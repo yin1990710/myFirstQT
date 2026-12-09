@@ -1516,7 +1516,9 @@ function ensureTitleStyle() {
     '.km-ind-panel .km-ind-panel-tag{display:inline-block;padding:1px 7px;' +
     'border-radius:9px;font-size:11px;line-height:16px;white-space:nowrap;' +
     'color:#e8edf5;background:rgba(255,255,255,.1);' +
-    'border:1px solid rgba(255,255,255,.18);}';
+    'border:1px solid rgba(255,255,255,.18);}' +
+    '.km-ind-panel .km-ind-panel-tag.is-holder{color:#ff6b81;' +
+    'background:rgba(225,29,72,.2);border-color:rgba(244,63,94,.55);font-weight:600;}';
   document.head.appendChild(st);
 }
 function escapeTitleHtml(s) {
@@ -1524,8 +1526,8 @@ function escapeTitleHtml(s) {
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 // 渲染浮层标题：标题并入行业标签栏最左端（同一行），功能按钮行不再重复显示标题。
-// industry 支持字符串或数组，最多展示 10 个标签；无行业数据时该行只显示标题。
-function renderTitle(el, name, code, industry) {
+// industry 支持字符串或数组，最多展示 10 个标签；holderTags 为股东标签（如“社保持股”）。
+function renderTitle(el, name, code, industry, holderTags) {
   if (!el) return;
   ensureTitleStyle();
   var text = (name ? name + ' ' : '') + (code || '');
@@ -1546,14 +1548,21 @@ function renderTitle(el, name, code, industry) {
   list = list.filter(function (s) { return s != null && String(s).trim(); })
              .map(function (s) { return String(s).trim(); })
              .slice(0, 10);
+  var holders = Array.isArray(holderTags) ? holderTags : (holderTags ? [holderTags] : []);
+  holders = holders.filter(function (s) { return s != null && String(s).trim(); })
+                   .map(function (s) { return String(s).trim(); })
+                   .slice(0, 5);
   var html = '<span class="km-ind-panel-title">' + escapeTitleHtml(text) + '</span>';
-  if (list.length) {
+  if (list.length || holders.length) {
+    var htags = holders.map(function (nm) {
+      return '<span class="km-ind-panel-tag is-holder">' + escapeTitleHtml(nm) + '</span>';
+    }).join('');
     var tags = list.map(function (nm) {
       return '<span class="km-ind-panel-tag">' + escapeTitleHtml(nm) + '</span>';
     }).join('');
     html += '<span class="km-ind-panel-right">' +
-      '<span class="km-ind-panel-lb">行业板块</span>' +
-      '<span class="km-ind-panel-tags">' + tags + '</span></span>';
+      '<span class="km-ind-panel-lb">' + (list.length ? '行业板块' : '标签') + '</span>' +
+      '<span class="km-ind-panel-tags">' + htags + tags + '</span></span>';
   }
   panel.innerHTML = html;
 }

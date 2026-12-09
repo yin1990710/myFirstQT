@@ -43,7 +43,7 @@
 
   var modal = null, body = null, titleEl = null, prevBtn = null, nextBtn = null, fsBtn = null;
   var state = { code: null, name: '', date: '', nav: null, srLoaded: false,
-                industries: [], dataUrl: '', lineApi: '/api/stock_sr_levels' };
+                industries: [], holderTags: [], dataUrl: '', lineApi: '/api/stock_sr_levels' };
   var bound = false;
 
   function q(sel) { return modal ? modal.querySelector(sel) : null; }
@@ -103,7 +103,7 @@
   function renderTitle(name, code) {
     if (!titleEl) return;
     if (window.KlineChart && KlineChart.renderTitle) {
-      KlineChart.renderTitle(titleEl, name, code, state.industries);
+      KlineChart.renderTitle(titleEl, name, code, state.industries, state.holderTags);
     } else {
       titleEl.textContent = (name ? name + ' ' : '') + code;
     }
@@ -140,6 +140,7 @@
     state.code = null;
     state.name = '';
     state.industries = [];
+    state.holderTags = [];
     state.date = '';
     state.nav = null;
     state.srLoaded = false;
@@ -219,10 +220,13 @@
       } catch (e) { srLoaded = false; }
       if (state.code !== code) return;
       state.srLoaded = srLoaded;
-      // 行业板块（从 /api/kline 返回，可能多个），用于标题悬浮标签卡片
+      // 行业板块（从 /api/kline 返回，可能多个）+ 股东标签（如“社保持股”）
       state.industries = Array.isArray(d.industries) ? d.industries
         : (d.industry ? [d.industry] : []);
+      state.holderTags = Array.isArray(d.holder_tags) ? d.holder_tags : [];
       renderTitle(d.stock_name || name, code);
+      // 已在股票池中时按钮初始化为【已加入】
+      if (window.AddToPool && AddToPool.refresh) AddToPool.refresh(null, code);
       var vols = (d.vols || []).slice(-400);
       var amounts = (d.amounts || []).slice(-400);
       if (!window.KlineChart) {
@@ -272,6 +276,7 @@
     }
     close();
     state.industries = [];
+    state.holderTags = [];
     renderTitle(name, code);
     body.innerHTML = '<div class="kline-loading">加载K线数据中…</div>';
     modal.style.display = 'flex';
