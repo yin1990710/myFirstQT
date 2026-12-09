@@ -42,7 +42,10 @@ import re
 import subprocess
 import sys
 import threading
-import fcntl
+try:
+    import fcntl
+except ImportError:          # Windows 无 fcntl，改用 msvcrt 文件锁
+    fcntl = None
 import queue
 import random
 import tempfile
@@ -52,14 +55,47 @@ from datetime import datetime, timedelta
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(BASE_DIR)
 
+# 项目虚拟环境解释器（Windows 为 .venv/Scripts/python.exe）
+_VENV_PY = (os.path.join(BASE_DIR, '.venv', 'Scripts', 'python.exe')
+            if os.name == 'nt' else os.path.join(BASE_DIR, '.venv', 'bin', 'python3'))
+
+
+def _bash_path():
+    """返回可用的 bash 路径（Windows 下自动定位 Git Bash）。"""
+    if os.name != 'nt':
+        return '/bin/bash'
+    for p in (r'C:\Program Files\Git\bin\bash.exe',
+              r'C:\Program Files\Git\usr\bin\bash.exe',
+              r'C:\Program Files (x86)\Git\bin\bash.exe'):
+        if os.path.exists(p):
+            return p
+    return 'bash'
+
+
+def _bash_script_arg(path):
+    """Windows 下把 C:\\xxx 转成 Git Bash 可识别的 /c/xxx。"""
+    if os.name != 'nt':
+        return path
+    p = path.replace('\\', '/')
+    return re.sub(r'^([A-Za-z]):/', lambda m: '/' + m.group(1).lower() + '/', p)
+
+
+def _lock_fd(fd, unlock=False):
+    """跨平台非阻塞文件锁：Unix 用 flock，Windows 用 msvcrt.locking。"""
+    if fcntl:
+        fcntl.flock(fd, fcntl.LOCK_UN if unlock else (fcntl.LOCK_EX | fcntl.LOCK_NB))
+        return
+    import msvcrt
+    os.lseek(fd, 0, os.SEEK_SET)
+    msvcrt.locking(fd, msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
+
 # 系统 Python 多为 PEP 668 外部管理环境，无法直接 pip 安装 flask；
 # 若当前解释器缺少 flask，则自动切换到项目 venv 的 python 重新执行本脚本。
 try:
     from flask import Flask, jsonify, request, send_from_directory, session, redirect, url_for
 except ModuleNotFoundError:
-    VENV_PYTHON = os.path.join(BASE_DIR, '.venv', 'bin', 'python3')
-    if os.path.exists(VENV_PYTHON) and os.path.realpath(sys.executable) != os.path.realpath(VENV_PYTHON):
-        os.execv(VENV_PYTHON, [VENV_PYTHON, os.path.abspath(__file__)] + sys.argv[1:])
+    if os.path.exists(_VENV_PY) and os.path.realpath(sys.executable) != os.path.realpath(_VENV_PY):
+        os.execv(_VENV_PY, [_VENV_PY, os.path.abspath(__file__)] + sys.argv[1:])
     raise
 
 from module_mysql_connection import get_mysql_connection, close_connection
@@ -646,21 +682,8 @@ class AnalyzerTask:
 
 
 def _analyzer_python() -> str:
-    """v3 含 Python 3.12+ 语法（f-string 反斜杠）。运行 analyze.py 的 Python 选择：
-    1) 优先项目 .venv（Linux 部署时 venv 为 >=3.12、依赖齐全）；
-    2) 否则回落系统 python3（本机 .venv 为 3.9 的场景）。"""
-    venv_py = os.path.join(BASE_DIR, '.venv', 'bin', 'python3')
-    if os.path.exists(venv_py):
-        try:
-            ver = subprocess.run(
-                [venv_py, '-c', 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")'],
-                capture_output=True, text=True, timeout=15).stdout.strip()
-            if ver and tuple(int(x) for x in ver.split('.')) >= (3, 12):
-                return venv_py
-        except Exception:
-            pass
-    py3 = subprocess.run(['which', 'python3'], capture_output=True, text=True).stdout.strip()
-    return py3 or '/usr/local/bin/python3'
+    """优先使用项目 .venv 解释器（依赖齐全）；不存在时回退当前解释器。"""
+    return _VENV_PY if os.path.exists(_VENV_PY) else sys.executable
 
 
 class AnalyzerTaskManager:
@@ -823,7 +846,7 @@ def api_stock_analyzer_image_ocr():
     proc = None
     try:
         # rapidocr 安装在项目 .venv（Python 3.9），与 analyze.py 一样以子进程方式调用
-        py = os.path.join(BASE_DIR, '.venv', 'bin', 'python3')
+        py = _VENV_PY
         if not os.path.exists(py):
             py = sys.executable
         cmd = [py, os.path.join(BASE_DIR, 'module_stock_graph_orc.py'),
@@ -1816,7 +1839,7 @@ def _acquire_task_lock(script):
     lock_path = os.path.join(_TASK_LOCK_DIR, f'myfirstqt_task_{script}.lock')
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock_fd(fd)
     except (IOError, OSError):
         os.close(fd)
         return False
@@ -1831,7 +1854,7 @@ def _release_task_lock(script):
     fd = _task_lock_fds.pop(script, None)
     if fd is not None:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            _lock_fd(fd, unlock=True)
             os.close(fd)
         except Exception:
             pass
@@ -2158,8 +2181,8 @@ def api_cron_run_all():
         log_name = 'manual_run_all_%s.log' % started.strftime('%Y%m%d_%H%M%S')
         log_fp = open(os.path.join(MANUAL_LOG_DIR, log_name), 'a', encoding='utf-8')
         try:
-            proc = subprocess.Popen(['/bin/bash', script_path], cwd=BASE_DIR,
-                                    stdout=log_fp, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen([_bash_path(), _bash_script_arg(script_path)],
+                                    cwd=BASE_DIR, stdout=log_fp, stderr=subprocess.STDOUT)
         except OSError as e:
             log_fp.close()
             return jsonify({'error': f'启动失败: {e}'}), 500
@@ -5191,14 +5214,15 @@ def api_monitor_today_count():
 
 if __name__ == '__main__':
     # 单实例锁：防止重复启动多个 Flask 进程导致任务重复生成
-    import fcntl, tempfile
     _PID_FILE = os.path.join(tempfile.gettempdir(), 'myfirstqt_flask.pid')
     _pid_fd = open(_PID_FILE, 'w')
     try:
-        fcntl.flock(_pid_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock_fd(_pid_fd.fileno())
     except (IOError, OSError):
+        _hint = ('netstat -ano | findstr :5000' if os.name == 'nt'
+                 else 'lsof -ti:5000 | xargs kill -9')
         sys.exit(f'❌ 已有 Flask 实例在运行（{_PID_FILE} 被占用）。\n'
-                 f'   请先执行：lsof -ti:5000 | xargs kill -9\n'
+                 f'   请先执行：{_hint}\n'
                  f'   然后重新启动。')
     _pid_fd.write(str(os.getpid()))
     _pid_fd.flush()
@@ -5207,4 +5231,6 @@ if __name__ == '__main__':
     from controller_auth import init_user_table
     init_user_table()   # 建表并初始化默认账号
     # threaded：智能分析报告需串行调用多个数据源（数十秒），多线程避免阻塞其他页面
-    app.run(host='127.0.0.1', port=5000, debug=False, threaded=True)
+    app.run(host=os.environ.get('APP_HOST', '127.0.0.1'),
+            port=int(os.environ.get('APP_PORT', '5000')),
+            debug=False, threaded=True)

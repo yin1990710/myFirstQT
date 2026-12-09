@@ -348,8 +348,9 @@ def industry_constituents(board_code: str = "", name: str = "", max_pages: int =
 def _cons_em(board_name: str) -> pd.DataFrame:
     """东财板块成分 -> 腾讯批量行情（市值/PE/涨跌幅/成交额）。"""
     from urllib.parse import quote as _q
+    _flt = _q('(BOARD_NAME="' + board_name + '")')
     url = ("https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_BOARD_CONSTITUENT"
-           f"&columns=ALL&pageSize=600&pageNumber=1&filter={_q(f'(BOARD_NAME=\"{board_name}\")')}")
+           f"&columns=ALL&pageSize=600&pageNumber=1&filter={_flt}")
     js = _http_json(url)
     if not js or not js.get("result") or not js["result"].get("data"):
         return pd.DataFrame()
@@ -646,8 +647,9 @@ def stock_boards(code: str) -> dict:
     c = str(code).zfill(6)
     suffix = "SH" if c.startswith("6") else ("BJ" if c.startswith(("4", "8", "9")) else "SZ")
     from urllib.parse import quote as _q
+    _flt = _q('(SECUCODE="' + c + '.' + suffix + '")')
     url = ("https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_BOARD_CONSTITUENT"
-           f"&columns=ALL&pageSize=120&pageNumber=1&filter={_q(f'(SECUCODE=\"{c}.{suffix}\")')}")
+           f"&columns=ALL&pageSize=120&pageNumber=1&filter={_flt}")
     js = _http_json(url)
     out: dict[str, list[dict]] = {"industry": [], "concept": [], "region": [], "style": []}
     if js and js.get("result") and js["result"].get("data"):

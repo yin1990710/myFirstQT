@@ -1,5 +1,7 @@
 flask>=2.0
 pymysql>=1.1.0
+# MySQL 8+ caching_sha2_password 认证需要该包
+cryptography>=3.0
 tushare>=1.4.0
 akshare>=1.12.0
 pandas>=2.0.0
