@@ -202,11 +202,6 @@
     <section class="card"><h2>中证1000 期现差走势（IM）</h2><div id="chartIM" class="chart"></div></section>
     <section class="card"><h2>融资额走势（亿元）</h2><div id="chartRz" class="chart"></div></section>
   </div>
-  <section class="chart-section">
-    <h2>当年股票涨跌幅分布（年初至今 · 前复权）</h2>
-    <div id="chartYtdDist" class="chart"></div>
-    <div id="ytdDistFoot" class="subfoot" style="text-align:center;margin-top:8px;color:#5f6b7a;"></div>
-  </section>
 </div>
 
 <script>
@@ -531,16 +526,16 @@ function renderIndexBreadth(d) {
     html += '<tr data-code="' + x.index_code + '" data-name="' + x.name + '">'
       + '<td>' + x.name + ' <span class="note">' + x.index_code + '</span></td>'
       + '<td style="text-align:right">' + (x.stock_count || 0) + '</td>'
-      + '<td class="breadth-metric" style="text-align:right" title="点击查看近300个交易日走势">'
+      + '<td class="breadth-metric" style="text-align:right" title="点击查看近90个交易日走势">'
       + '<b class="' + mcls + '">' + med + '</b></td>'
       + '<td style="text-align:right">' + (x.up || 0) + '</td>'
       + '<td style="text-align:right">' + (x.down || 0) + '</td>'
-      + '<td class="breadth-metric" style="text-align:right" title="点击查看近300个交易日走势">'
+      + '<td class="breadth-metric" style="text-align:right" title="点击查看近90个交易日走势">'
       + ratio + '</td></tr>';
   });
   html += '</table><div class="note">成分股名单来自 Tushare 指数成分（月度更新，运行 update_index_member.py 刷新）；'
     + '中位数为成分股当日涨跌幅的中位数；涨跌比=上涨家数/下跌家数，无下跌时显示“—”。'
-    + '点击涨跌幅中位数或涨跌比可查看近300个交易日走势。</div>';
+    + '点击涨跌幅中位数或涨跌比可查看近90个交易日走势。</div>';
   sec.innerHTML = html;
   sec.style.display = '';
   sec.querySelectorAll('.breadth-metric').forEach(function(td) {
@@ -618,11 +613,11 @@ function toggleBreadthChart(code, name) {
   if (tr) tr.classList.add('breadth-open');
   document.getElementById('breadthChartWrap').style.display = 'block';
   document.getElementById('breadthChartTitle').textContent =
-    name + '（' + code + '）近300个交易日走势 加载中…';
+    name + '（' + code + '）近90个交易日走势 加载中…';
   _breadthChart = echarts.init(document.getElementById('breadthChart'));
   _breadthChart.showLoading();
   fetch('/api/market_overview_index_breadth_history?index_code=' +
-        encodeURIComponent(code) + '&days=300')
+        encodeURIComponent(code) + '&days=90')
     .then(function(r) { return r.json(); })
     .then(function(d) {
       if (d.error) throw new Error(d.error);
@@ -1109,68 +1104,14 @@ function renderCharts(D) {
     ]}, [BLUE, RED, ORANGE]);
   }
 
-  // 当年涨跌幅分布柱图（异步拉，不阻塞主 render）
-  renderYtdDist();
-
   window.addEventListener('resize', function() {
-    ['chartIF', 'chartIC', 'chartIM', 'chartRz', 'chartYtdDist'].forEach(function(id) {
+    ['chartIF', 'chartIC', 'chartIM', 'chartRz'].forEach(function(id) {
       var inst = echarts.getInstanceByDom(document.getElementById(id));
       if (inst) inst.resize();
     });
   });
 }
 
-// ---------- 当年涨跌幅分布 ----------
-function renderYtdDist() {
-  var el = document.getElementById('chartYtdDist');
-  var foot = document.getElementById('ytdDistFoot');
-  if (!el) return;
-  fetch('/api/market_overview_ashare_return_dist?window=ytd')
-    .then(function(r) { return r.json(); })
-    .then(function(d) {
-      if (!d.ok || !d.bins) { el.innerHTML = '<div style="color:#888;padding:20px;text-align:center">数据不可用</div>'; return; }
-      var labels = d.bins.map(function(b) { return b.range; });
-      var counts = d.bins.map(function(b) { return b.count; });
-      // 按区间中点正负着色：负值绿、正值红
-      var colors = d.bins.map(function(b) { return b.mid < 0 ? '#2ecc71' : '#e74c3c'; });
-      var maxCount = Math.max.apply(null, counts);
-      echarts.init(el).setOption({
-        tooltip: {
-          trigger: 'axis',
-          formatter: function(params) {
-            var p = params[0];
-            var bin = d.bins[p.dataIndex];
-            return bin.range + '<br/>股票数：<b>' + bin.count + '</b>（' + bin.pct + '%）';
-          }
-        },
-        grid: { left: 60, right: 20, top: 30, bottom: 80 },
-        xAxis: {
-          type: 'category',
-          data: labels,
-          axisLabel: { rotate: 35, fontSize: 11, color: '#5f6b7a' },
-          axisLine: { lineStyle: { color: '#cfd6df' } }
-        },
-        yAxis: {
-          type: 'value',
-          name: '股票数',
-          nameTextStyle: { color: '#5f6b7a' },
-          axisLabel: { color: '#5f6b7a' },
-          splitLine: { lineStyle: { color: '#eef1f5' } }
-        },
-        series: [{
-          type: 'bar',
-          data: counts.map(function(v, i) { return { value: v, itemStyle: { color: colors[i] } }; }),
-          barMaxWidth: 42,
-          label: { show: true, position: 'top', color: '#5f6b7a', fontSize: 10,
-                   formatter: function(p) { return p.value > 0 ? p.value : ''; } }
-        }]
-      });
-      foot.innerHTML =
-        '基准日 ' + d.base_date + ' → ' + d.latest_date + ' · 样本 ' + d.total +
-        ' 只 · 中位数 ' + d.median + '% · 上涨占比 ' + d.positive_pct + '%';
-    })
-    .catch(function(err) { el.innerHTML = '<div style="color:#888;padding:20px;text-align:center">加载失败</div>'; });
-}
 </script>
 </body>
 </html>

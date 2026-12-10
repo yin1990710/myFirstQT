@@ -668,11 +668,43 @@ function stepKline(dir) {
 function openKlineModal(tr) {
   const code = tr.dataset.code || '';
   if (!code) return;
+  // 「高标」列表：在全部高标股票中跨分页切换
+  if (tr.closest('#hmBody')) { openHmKline(code); return; }
   KlineModal.open({
     code: code,
     name: tr.dataset.name || '',
     nav: klineNavState(code)
   });
+}
+
+// 高标列表的 K 线切换：范围是全部分页的高标股票
+function openHmKline(code) {
+  const rows = _hmRows.filter(r => r.ts_code);
+  const idx = rows.findIndex(r => r.ts_code === code);
+  const single = rows.length <= 1;
+  const row = idx >= 0 ? rows[idx] : null;
+  KlineModal.open({
+    code: code,
+    name: row ? (row.stock_name || '') : '',
+    nav: {
+      prevDisabled: idx < 0 || single,
+      nextDisabled: idx < 0 || single,
+      onPrev: () => stepHm(-1),
+      onNext: () => stepHm(1)
+    }
+  });
+}
+function stepHm(dir) {
+  const rows = _hmRows.filter(r => r.ts_code);
+  const cur = window.KlineModal ? KlineModal.currentCode() : '';
+  const idx = rows.findIndex(r => r.ts_code === cur);
+  if (idx < 0 || !rows.length) return;
+  const ni = (idx + dir + rows.length) % rows.length;
+  const target = rows[ni];
+  if (!target) return;
+  const page = Math.floor(ni / HM_PAGE_SIZE) + 1;
+  if (page !== _hmPage) { _hmPage = page; renderHighMark(); }
+  openHmKline(target.ts_code);
 }
 
 // ---- 「高标」二级卡片页：近 10 个交易日涨幅 > 40% 或跌幅 > 30% ----

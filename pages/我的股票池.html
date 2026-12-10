@@ -272,6 +272,7 @@ function fmtPrice(v) {
 }
 
 let ROWS = [];                  // 全部股票记录
+let POOL_NAV_ROWS = [];         // 当前筛选排序后的全部结果（跨分页），用于 K 线切换
 // 当前持有（持仓股数 > 0）的股票代码，名称后展示金黄色五角星
 let _heldCodes = new Set();
 function heldStar(code) {
@@ -331,8 +332,8 @@ function renderTable() {
     return;
   }
   const sorted = sortedRows();
-  if (!sorted.length) {
-    area.innerHTML = '<div class="empty"><div class="icon">🔍</div><p>没有符合筛选条件的股票</p></div>';
+  POOL_NAV_ROWS = sorted;
+  if (!sorted.length) {    area.innerHTML = '<div class="empty"><div class="icon">🔍</div><p>没有符合筛选条件的股票</p></div>';
     document.getElementById('pager').innerHTML = '';
     return;
   }
@@ -668,9 +669,9 @@ document.getElementById('tableArea').addEventListener('click', e => {
   if (tr) openKlineModal(tr);          // 单击：直接打开浮动卡片
 });
 function klineNavState(code) {
-  const rows = Array.from(document.querySelectorAll('#tableArea tr.data-row'));
-  const idx = rows.findIndex(tr => klineRowCode(tr) === code);
-  const single = rows.length <= 1;          // 只有一只时无需切换，按钮置灰
+  const rows = POOL_NAV_ROWS;
+  const idx = rows.findIndex(r => r.ts_code === code);
+  const single = rows.length <= 1;
   return {
     prevDisabled: idx < 0 || single,
     nextDisabled: idx < 0 || single,
@@ -679,23 +680,31 @@ function klineNavState(code) {
   };
 }
 function stepKline(dir) {
-  const rows = Array.from(document.querySelectorAll('#tableArea tr.data-row'));
+  const rows = POOL_NAV_ROWS;
   const cur = window.KlineModal ? KlineModal.currentCode() : '';
-  const idx = rows.findIndex(tr => klineRowCode(tr) === cur);
+  const idx = rows.findIndex(r => r.ts_code === cur);
   if (idx < 0 || !rows.length) return;
-  // 首尾循环：最后一只的下一只回到第一只，第一只的上一只跳到最后一只
-  const target = rows[(idx + dir + rows.length) % rows.length];
-  if (target) openKlineModal(target);
+  // 首尾循环；跨页时自动切换表格页码，K 线可直接继续翻看下一页
+  const ni = (idx + dir + rows.length) % rows.length;
+  const target = rows[ni];
+  if (!target || !target.ts_code) return;
+  const page = Math.floor(ni / PAGE_SIZE) + 1;
+  if (page !== currentPage) { currentPage = page; renderTable(); }
+  openKlineByCode(target.ts_code, target.stock_name || '');
+}
+function openKlineByCode(code, name) {
+  if (!code) return;
+  KlineModal.open({
+    code: code,
+    name: name || '',
+    nav: klineNavState(code),
+    onTradeSaved: onTradeSaved
+  });
 }
 function openKlineModal(tr) {
   const cb = tr.querySelector('input.row-cb');
   if (!cb || !cb.dataset.code) return;
-  KlineModal.open({
-    code: cb.dataset.code,
-    name: cb.dataset.name || '',
-    nav: klineNavState(cb.dataset.code),
-    onTradeSaved: onTradeSaved
-  });
+  openKlineByCode(cb.dataset.code, cb.dataset.name || '');
 }
 
 // ---- 二级卡片页切换：我的股票池 / 模拟交易 ----
