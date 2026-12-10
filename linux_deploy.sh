@@ -5,6 +5,7 @@
 # Python 要求: >= 3.8（Ubuntu 20.04 自带 3.8，Debian 11 自带 3.9 即可）
 # 使用方式: sudo bash linux_deploy.sh
 # 可选: PIP_MIRROR=https://pypi.tuna.tsinghua.edu.cn/simple sudo -E bash linux_deploy.sh
+# 可选: BACKFILL_DAYS=0 sudo -E bash linux_deploy.sh   # 跳过部署时的历史数据回补
 # ============================================================================
 set -e
 trap 'err "部署中断：第 ${LINENO} 行执行失败，请查看上方日志"' ERR
@@ -18,6 +19,7 @@ MYSQL_DB_NAME="stock_daily_db"             # 数据库名(需与 module_mysql_co
 APP_HOST="0.0.0.0"                         # app.py 监听地址(0.0.0.0 对外可访问)
 APP_PORT=5000                               # app.py 监听端口
 CRON_SCHEDULE="0 17 * * 1-5"               # 每周一到周五 17:00 执行例行任务
+BACKFILL_DAYS="${BACKFILL_DAYS:-300}"      # 首次部署回补历史天数(<=0 跳过)
 PYTHON_BIN="python3"
 PIP_MIRROR="${PIP_MIRROR:-}"               # 可选 pip 镜像源，如 https://pypi.tuna.tsinghua.edu.cn/simple
 SERVICE_NAME="myfirstqt-app.service"
@@ -57,7 +59,7 @@ rm -f /tmp/myfirstqt_flask.pid 2>/dev/null || true
 
 # ============================ 1. 安装系统依赖 ============================
 echo
-log "==================== 步骤 1/7: 安装系统依赖 ===================="
+log "==================== 步骤 1/8: 安装系统依赖 ===================="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 
@@ -97,7 +99,7 @@ ok "系统依赖安装完成"
 
 # ============================ 2. 创建运行用户与目录 ============================
 echo
-log "==================== 步骤 2/7: 创建运行用户与部署目录 ===================="
+log "==================== 步骤 2/8: 创建运行用户与部署目录 ===================="
 if ! id -u "${APP_USER}" >/dev/null 2>&1; then
     useradd -r -m -d "/home/${APP_USER}" -s /bin/bash "${APP_USER}"
     ok "创建系统用户: ${APP_USER}"
@@ -112,7 +114,7 @@ if [[ "${SCRIPT_DIR_NOW}" != "${INSTALL_DIR}" ]]; then
     rsync -a --delete \
         --exclude='.venv' --exclude='venv' \
         --exclude='__pycache__' --exclude='*.pyc' \
-        --exclude='cron_logs' --exclude='manual_logs' \
+        --exclude='cron_logs' --exclude='manual_logs' --exclude='backfill_logs' \
         --exclude='logs' --exclude='outputs' --exclude='reports' \
         --exclude='uploads' --exclude='*.log' \
         --exclude='.git' \
@@ -121,12 +123,12 @@ if [[ "${SCRIPT_DIR_NOW}" != "${INSTALL_DIR}" ]]; then
 else
     warn "源目录即部署目录, 跳过拷贝"
 fi
-mkdir -p "${INSTALL_DIR}/cron_logs" "${INSTALL_DIR}/manual_logs" "${INSTALL_DIR}/logs"
+mkdir -p "${INSTALL_DIR}/cron_logs" "${INSTALL_DIR}/manual_logs" "${INSTALL_DIR}/logs" "${INSTALL_DIR}/backfill_logs"
 chown -R "${APP_USER}:${APP_USER}" "${INSTALL_DIR}"
 
 # ============================ 3. 创建 Python 虚拟环境并安装依赖 ============================
 echo
-log "==================== 步骤 3/7: 创建 Python 虚拟环境并安装依赖 ===================="
+log "==================== 步骤 3/8: 创建 Python 虚拟环境并安装依赖 ===================="
 cd "${INSTALL_DIR}"
 if [[ ! -x "${INSTALL_DIR}/.venv/bin/python3" ]]; then
     rm -rf "${INSTALL_DIR}/.venv"
@@ -166,7 +168,7 @@ ok "Python 依赖安装完成"
 
 # ============================ 4. 配置 MySQL 并启动 ============================
 echo
-log "==================== 步骤 4/7: 配置 MySQL ===================="
+log "==================== 步骤 4/8: 配置 MySQL ===================="
 systemctl enable --now mysql 2>/dev/null || systemctl enable --now mysqld 2>/dev/null || \
     systemctl enable --now mariadb 2>/dev/null || true
 
@@ -211,7 +213,7 @@ ok "数据库 ${MYSQL_DB_NAME} 就绪"
 
 # ============================ 5. 同步数据表结构 ============================
 echo
-log "==================== 步骤 5/7: 同步数据表结构 ===================="
+log "==================== 步骤 5/8: 同步数据表结构 ===================="
 DDL_FILE="${INSTALL_DIR}/stock_db_SQL/stock_daily_db_ddl.sql"
 if [[ ! -f "${DDL_FILE}" ]]; then
     err "DDL 文件不存在: ${DDL_FILE}"
@@ -332,9 +334,28 @@ except Exception as e:
 PYEOF
 ok "数据初始化完成"
 
-# ============================ 6. 配置定时任务 ============================
+# ============================ 6. 回补历史数据 ============================
 echo
-log "==================== 步骤 6/7: 配置定时任务 ===================="
+log "==================== 步骤 6/8: 回补最近 ${BACKFILL_DAYS} 天历史数据 ===================="
+# 通过 run_update_history.py 按依赖顺序调用各 update_xx.py；失败不阻断部署
+if ! [[ "${BACKFILL_DAYS}" =~ ^[0-9]+$ ]]; then
+    warn "BACKFILL_DAYS=${BACKFILL_DAYS} 不是有效数字，跳过历史数据回补"
+elif [[ "${BACKFILL_DAYS}" -le 0 ]]; then
+    warn "BACKFILL_DAYS=${BACKFILL_DAYS}，跳过历史数据回补"
+else
+    log "开始回补（耗时较长，可另开终端 tail -f ${INSTALL_DIR}/backfill_logs/*/*.log 查看进度）..."
+    if sudo -u "${APP_USER}" "${VENV_PY}" "${INSTALL_DIR}/run_update_history.py" \
+        --days "${BACKFILL_DAYS}"; then
+        ok "历史数据回补完成（日志: ${INSTALL_DIR}/backfill_logs）"
+    else
+        warn "历史数据回补存在失败步骤，不阻断部署；可稍后手动重跑："
+        warn "  sudo -u ${APP_USER} ${VENV_PY} ${INSTALL_DIR}/run_update_history.py --days ${BACKFILL_DAYS}"
+    fi
+fi
+
+# ============================ 7. 配置定时任务 ============================
+echo
+log "==================== 步骤 7/8: 配置定时任务 ===================="
 CRON_SH="${INSTALL_DIR}/run_daily_stock_tasks.sh"
 
 if [[ ! -f "${CRON_SH}" ]]; then
@@ -360,9 +381,9 @@ sudo -u "${APP_USER}" crontab "${TEMP_CRON}.new"
 rm -f "${TEMP_CRON}" "${TEMP_CRON}.new"
 ok "定时任务已创建: ${CRON_SCHEDULE} ${CRON_SH}"
 
-# ============================ 7. 配置 systemd 并启动 app.py ============================
+# ============================ 8. 配置 systemd 并启动 app.py ============================
 echo
-log "==================== 步骤 7/7: 配置 systemd 并启动 app.py ===================="
+log "==================== 步骤 8/8: 配置 systemd 并启动 app.py ===================="
 cat > "${SERVICE_FILE}" <<EOF
 [Unit]
 Description=力矩量化选股平台 Flask App (app.py)
@@ -434,6 +455,7 @@ echo "  重启应用:        systemctl restart ${SERVICE_NAME}"
 echo "  查看应用日志:    journalctl -u ${SERVICE_NAME} -f"
 echo "  查看定时任务:    sudo -u ${APP_USER} crontab -l"
 echo "  手动运行例行任务: sudo -u ${APP_USER} ${CRON_SH}"
+echo "  回补历史数据:    sudo -u ${APP_USER} ${VENV_PY} ${INSTALL_DIR}/run_update_history.py --days 300"
 echo "  进入项目目录:    cd ${INSTALL_DIR} && source .venv/bin/activate"
 echo
 echo -e "${C_YELLOW}注意事项:${C_NC}"
@@ -446,3 +468,5 @@ echo "  6. 对外访问依赖 APP_HOST=${APP_HOST}；如使用 nginx 反向代�
 echo "  7. 定时任务首次执行需联网拉取 tushare/akshare 数据, 建议在交易日 17:00 后观察 cron_logs 目录"
 echo "  8. 首次登录后可到「数据同步与任务监控」页手动触发数据任务补齐历史数据"
 echo "  9. 重复执行本脚本不会清空已有数据：表结构按「缺表建表、缺列补列」方式同步"
+echo " 10. 步骤 6 会用 run_update_history.py 回补最近 ${BACKFILL_DAYS} 天数据（较耗时）；"
+echo "     BACKFILL_DAYS=0 可跳过，或部署后手动指定 --start/--end 区间重跑"

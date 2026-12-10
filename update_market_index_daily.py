@@ -153,9 +153,14 @@ def main():
     print("更新指数日线数据")
     print("=" * 60)
     
-    # 计算日期范围（最近100天）
-    end_date = datetime.now().strftime('%Y%m%d')
-    start_date = (datetime.now() - timedelta(days=120)).strftime('%Y%m%d')  # 多取20天确保足够数据
+    # 日期范围：支持命令行指定 start_date [end_date]，缺省取最近120天
+    if len(sys.argv) >= 3:
+        start_date, end_date = sys.argv[1], sys.argv[2]
+    elif len(sys.argv) == 2:
+        start_date = end_date = sys.argv[1]
+    else:
+        end_date = datetime.now().strftime('%Y%m%d')
+        start_date = (datetime.now() - timedelta(days=120)).strftime('%Y%m%d')  # 多取20天确保足够数据
     
     print(f"日期范围: {start_date} ~ {end_date}")
     print(f"指数列表: {INDEX_CODES}")
@@ -172,7 +177,7 @@ def main():
         
         # 遍历指数列表，获取数据并写入数据库
         for ts_code in INDEX_CODES:
-            df = get_index_daily(ts_code, start_date, end_date, limit=100)
+            df = get_index_daily(ts_code, start_date, end_date, limit=6000)
             if not df.empty:
                 insert_index_data(connection, df)
         

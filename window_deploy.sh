@@ -4,6 +4,7 @@
 # 运行环境: Windows 10/11 + Git Bash（右键“以管理员身份运行”后执行）
 # 使用方式: 在 Git Bash 中执行  bash window_deploy.sh
 # 可选: PIP_MIRROR=https://pypi.tuna.tsinghua.edu.cn/simple bash window_deploy.sh
+# 可选: BACKFILL_DAYS=0 bash window_deploy.sh   # 跳过部署时的历史数据回补
 # ============================================================================
 set -e
 trap 'err "部署中断：第 ${LINENO} 行执行失败，请查看上方日志"' ERR
@@ -15,6 +16,7 @@ APP_PORT="${APP_PORT:-5000}"
 MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-12345678}"
 MYSQL_DB_NAME="stock_daily_db"
 DAILY_TIME="17:00"                             # 每个工作日执行时间
+BACKFILL_DAYS="${BACKFILL_DAYS:-300}"          # 首次部署回补历史天数(<=0 跳过)
 PIP_MIRROR="${PIP_MIRROR:-}"
 TASK_APP="myFirstQT-app"
 TASK_DAILY="myFirstQT-daily"
@@ -53,7 +55,7 @@ rm -f "$(cygpath -u "${TEMP:-C:/Windows/Temp}")/myfirstqt_flask.pid" 2>/dev/null
 
 # ============================ 1. 检查/安装 Python ============================
 echo
-log "==================== 步骤 1/7: 检查 Python ===================="
+log "==================== 步骤 1/8: 检查 Python ===================="
 PY_CMD=()
 _py_version() {
     "$@" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "0.0"
@@ -95,7 +97,7 @@ ok "Python 就绪: ${_PY_VER}"
 
 # ============================ 2. 检查 MySQL ============================
 echo
-log "==================== 步骤 2/7: 检查 MySQL ===================="
+log "==================== 步骤 2/8: 检查 MySQL ===================="
 find_mysql() {
     local d
     if command -v mysql >/dev/null 2>&1; then
@@ -174,13 +176,13 @@ ok "数据库 ${MYSQL_DB_NAME} 就绪"
 
 # ============================ 3. 拷贝项目文件 ============================
 echo
-log "==================== 步骤 3/7: 拷贝项目文件 ===================="
+log "==================== 步骤 3/8: 拷贝项目文件 ===================="
 mkdir -p "${INSTALL_DIR}"
 if [[ "$(cd "${SCRIPT_DIR_NOW}" && pwd -P)" != "$(cd "${INSTALL_DIR}" 2>/dev/null && pwd -P)" ]]; then
     tar -C "${SCRIPT_DIR_NOW}" \
         --exclude=.venv --exclude=venv --exclude=.git \
         --exclude=__pycache__ --exclude='*.pyc' \
-        --exclude=cron_logs --exclude=manual_logs --exclude=logs \
+        --exclude=cron_logs --exclude=manual_logs --exclude=backfill_logs --exclude=logs \
         --exclude=outputs --exclude=reports --exclude=uploads \
         --exclude='*.log' \
         -cf - . | tar -C "${INSTALL_DIR}" -xf -
@@ -188,11 +190,11 @@ if [[ "$(cd "${SCRIPT_DIR_NOW}" && pwd -P)" != "$(cd "${INSTALL_DIR}" 2>/dev/nul
 else
     warn "源目录即部署目录, 跳过拷贝"
 fi
-mkdir -p "${INSTALL_DIR}/cron_logs" "${INSTALL_DIR}/manual_logs" "${INSTALL_DIR}/logs"
+mkdir -p "${INSTALL_DIR}/cron_logs" "${INSTALL_DIR}/manual_logs" "${INSTALL_DIR}/logs" "${INSTALL_DIR}/backfill_logs"
 
 # ============================ 4. 创建虚拟环境并安装依赖 ============================
 echo
-log "==================== 步骤 4/7: 安装 Python 依赖 ===================="
+log "==================== 步骤 4/8: 安装 Python 依赖 ===================="
 cd "${INSTALL_DIR}"
 VENV_PY="${INSTALL_DIR}/.venv/Scripts/python.exe"
 if [[ ! -x "${VENV_PY}" ]]; then
@@ -223,7 +225,7 @@ ok "Python 依赖安装完成"
 
 # ============================ 5. 同步表结构并初始化数据 ============================
 echo
-log "==================== 步骤 5/7: 同步表结构与初始化数据 ===================="
+log "==================== 步骤 5/8: 同步表结构与初始化数据 ===================="
 DDL_FILE="${INSTALL_DIR}/stock_db_SQL/stock_daily_db_ddl.sql"
 [[ -f "${DDL_FILE}" ]] || { err "DDL 文件不存在: ${DDL_FILE}"; exit 1; }
 DDL_WIN="$(cygpath -w "${DDL_FILE}")"
@@ -337,9 +339,28 @@ except Exception as e:
 PYEOF
 ok "数据初始化完成"
 
-# ============================ 6. 配置定时任务 ============================
+# ============================ 6. 回补历史数据 ============================
 echo
-log "==================== 步骤 6/7: 配置每日定时任务 ===================="
+log "==================== 步骤 6/8: 回补最近 ${BACKFILL_DAYS} 天历史数据 ===================="
+# 通过 run_update_history.py 按依赖顺序调用各 update_xx.py；失败不阻断部署
+if ! [[ "${BACKFILL_DAYS}" =~ ^[0-9]+$ ]]; then
+    warn "BACKFILL_DAYS=${BACKFILL_DAYS} 不是有效数字，跳过历史数据回补"
+elif [[ "${BACKFILL_DAYS}" -le 0 ]]; then
+    warn "BACKFILL_DAYS=${BACKFILL_DAYS}，跳过历史数据回补"
+else
+    log "开始回补（耗时较长，日志见 ${INSTALL_DIR}/backfill_logs）..."
+    if PYTHONIOENCODING=utf-8 "${VENV_PY}" "${INSTALL_DIR}/run_update_history.py" \
+        --days "${BACKFILL_DAYS}"; then
+        ok "历史数据回补完成（日志: ${INSTALL_DIR}/backfill_logs）"
+    else
+        warn "历史数据回补存在失败步骤，不阻断部署；可稍后手动重跑："
+        warn "  PYTHONIOENCODING=utf-8 ${VENV_PY} ${INSTALL_DIR}/run_update_history.py --days ${BACKFILL_DAYS}"
+    fi
+fi
+
+# ============================ 7. 配置定时任务 ============================
+echo
+log "==================== 步骤 7/8: 配置每日定时任务 ===================="
 CRON_SH="${INSTALL_DIR}/run_daily_stock_tasks.sh"
 [[ -f "${CRON_SH}" ]] || { err "定时任务脚本不存在: ${CRON_SH}"; exit 1; }
 cp -p "${CRON_SH}" "${CRON_SH}.bak.$(date +%s)" 2>/dev/null || true
@@ -361,9 +382,9 @@ MSYS_NO_PATHCONV=1 schtasks /Create /F /TN "${TASK_DAILY}" /SC WEEKLY \
     /TR "$(cygpath -w "${DAILY_BAT}")" >/dev/null
 ok "每日任务已创建: 周一至周五 ${DAILY_TIME}"
 
-# ============================ 7. 启动应用并配置开机自启 ============================
+# ============================ 8. 启动应用并配置开机自启 ============================
 echo
-log "==================== 步骤 7/7: 启动应用 ===================="
+log "==================== 步骤 8/8: 启动应用 ===================="
 APP_BAT="${INSTALL_DIR}/start_app.bat"
 {
     printf '@echo off\r\n'
@@ -417,9 +438,12 @@ echo "  启动应用:      MSYS_NO_PATHCONV=1 schtasks /Run /TN ${TASK_APP}"
 echo "  停止应用:      MSYS_NO_PATHCONV=1 schtasks /End /TN ${TASK_APP}"
 echo "  查看日志:      tail -f ${INSTALL_DIR}/logs/app.log"
 echo "  手动跑定时任务: bash ${INSTALL_DIR}/run_daily_stock_tasks.sh"
+echo "  回补历史数据:    PYTHONIOENCODING=utf-8 ${INSTALL_DIR}/.venv/Scripts/python.exe ${INSTALL_DIR}/run_update_history.py --days 300"
 echo
 echo -e "${C_YELLOW}注意事项:${C_NC}"
 echo "  1. 登录账号: luckboy / luckboy123"
 echo "  2. MySQL root 密码需与脚本配置一致（默认 ${MYSQL_ROOT_PASSWORD}）"
 echo "  3. 首次运行定时任务需联网拉取 tushare/akshare 数据"
 echo "  4. 重复执行本脚本不会清空已有数据（缺表建表、缺列补列）"
+echo "  5. 步骤 6 会用 run_update_history.py 回补最近 ${BACKFILL_DAYS} 天数据（较耗时）；"
+echo "     BACKFILL_DAYS=0 bash window_deploy.sh 可跳过"
