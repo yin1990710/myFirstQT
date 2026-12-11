@@ -113,7 +113,8 @@ def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_csv(path: str) -> pd.DataFrame:
-    return _normalize_columns(pd.read_csv(path))
+    # utf-8-sig 同时兼容带 BOM 与不带 BOM 的 UTF-8，统一读写编码避免 Windows 中文乱码
+    return _normalize_columns(pd.read_csv(path, encoding="utf-8-sig"))
 
 
 def fetch_akshare(code: str, start: str, end: str = None,
@@ -524,7 +525,7 @@ def make_demo(bars: int = 100, seed: int = 7, to_csv: str = None) -> pd.DataFram
                        "low": low, "close": close, "volume": vol})
     if to_csv:
         os.makedirs(os.path.dirname(to_csv) or ".", exist_ok=True)
-        df.to_csv(to_csv, index=False)
+        df.to_csv(to_csv, index=False, encoding="utf-8-sig")
     return df
 
 

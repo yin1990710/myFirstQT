@@ -8,8 +8,14 @@
 
 set -e
 
-SCRIPT_DIR="/Users/luckboy/Documents/trae_projects/myFirstQT"
-VENV_PYTHON="${SCRIPT_DIR}/.venv/bin/python3"
+# 跨平台：脚本所在目录自推导（不再硬编码开发者机器的绝对路径）
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# 跨平台虚拟环境解释器：Windows venv 为 .venv/Scripts/python.exe，类 Unix 为 .venv/bin/python3
+if [[ -x "${SCRIPT_DIR}/.venv/Scripts/python.exe" ]]; then
+    VENV_PYTHON="${SCRIPT_DIR}/.venv/Scripts/python.exe"
+else
+    VENV_PYTHON="${SCRIPT_DIR}/.venv/bin/python3"
+fi
 LOG_DIR="${SCRIPT_DIR}/cron_logs"
 DATE=$(date +%Y%m%d_%H%M%S)
 
@@ -321,6 +327,16 @@ else
     log "[步骤31/31] ❌ 指数成分股涨跌统计 (update_index_breadth.py) 执行失败，停止任务"
     exit 1
 fi
+
+# 步骤32：删除历史分析报告
+log "[步骤32/31] 开始执行 删除历史分析报告 (delete_stock_analysis_report_3d.py)..."
+if ${VENV_PYTHON} delete_stock_analysis_report_3d.py >> "${LOG_DIR}/delete_stock_analysis_report_3d_${DATE}.log" 2>&1; then
+    log "[步骤32/31] ✅ 指数成分股涨跌统计 (delete_stock_analysis_report_3d.py) 执行成功"
+else
+    log "[步骤32/31] ❌ 指数成分股涨跌统计 (delete_stock_analysis_report_3d.py) 执行失败，停止任务"
+    exit 1
+fi
+
 
 log "=========================================="
 log "🎉 所有任务执行完成！"

@@ -2,21 +2,28 @@
 # -*- coding: utf-8 -*-
 
 """
-一键回补最近 N 天数据：按依赖顺序调用各 update_xx.py 同步拉取历史数据。
+一键回补历史数据：按时间范围分组，依次调用各 update_xx.py / select_xx.py / report_xx.py。
+
+数据按时效分为四组：
+    长期组（默认最近 200 天）：指数/个股/ETF 等基础行情与技术指标
+    中期组（默认最近  30 天）：股指期货、股票技术面因子
+    短期组（默认最近   3 天）：基础信息快照、日度指标、市场总貌、持仓、涨跌统计
+    处理组（无区间参数）  ：报表与选股策略，取库内最新数据计算
 
 用法:
-    python run_update_history.py                    # 默认回补最近 300 个自然日
-    python run_update_history.py --days 300         # 指定自然日天数
-    python run_update_history.py --trade-days --days 300   # 按交易日回溯（依赖库内已有交易日历）
-    python run_update_history.py --start 20250101 --end 20251210
+    python run_update_history.py                         # 默认按 200/30/3 天分组回补
+    python run_update_history.py --long-days 200 --mid-days 30 --short-days 3
+    python run_update_history.py --end 20251210          # 指定结束日期
+    python run_update_history.py --trade-days            # 按交易日回溯
+    python run_update_history.py --days 300              # 兼容旧调用：三组统一用 300 天
+    python run_update_history.py --start 20250101 --end 20251210   # 指定精确区间（覆盖分组）
     python run_update_history.py --only update_stock_daily.py,update_etf_daily.py
     python run_update_history.py --skip update_stock_holders.py
-    python run_update_history.py --fail-fast        # 任一步失败立即停止（默认失败继续）
-    python run_update_history.py --dry-run          # 只打印执行计划
+    python run_update_history.py --fail-fast             # 任一步失败立即停止（默认失败继续）
+    python run_update_history.py --dry-run               # 只打印执行计划
 """
 
 import argparse
-import math
 import subprocess
 import sys
 import time
@@ -26,63 +33,89 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 LOG_ROOT = BASE_DIR / "backfill_logs"
 
+# 各组默认回补天数
+DEFAULT_LONG_DAYS = 200
+DEFAULT_MID_DAYS = 30
+DEFAULT_SHORT_DAYS = 3
+
 
 class Step:
-    """一个待执行的 update_xx.py 步骤。"""
+    """一个待执行的脚本步骤。bucket 标识所属时间分组：long/mid/short/None(处理组)。"""
 
-    def __init__(self, script, desc, args_fn, note=""):
+    def __init__(self, script, desc, args_fn, note="", bucket=None):
         self.script = script
         self.desc = desc
         self.args_fn = args_fn
         self.note = note
+        self.bucket = bucket
 
     def args(self, ctx):
         return [str(a) for a in self.args_fn(ctx)]
 
 
 def build_steps():
-    """按依赖顺序定义步骤；无区间参数的脚本为全量/快照型，note 中注明。"""
+    """按依赖顺序与时间分组定义步骤。
+
+    分组：
+      long  —— 拉取最近 N 天（默认 200）
+      mid   —— 拉取最近 N 天（默认 30）
+      short —— 更新最近 N 天（默认 3）
+      None  —— 数据处理脚本，无区间参数，取库内最新数据
+    """
     return [
+        # ── 长期组：拉取最近 200 天 ──────────────────────────────────────
         Step("update_stock_index_daily.py", "指数日线（清表后全量重建）",
-             lambda c: [], "该脚本清空表后拉全量历史，区间参数不适用"),
-        Step("update_stock_index_future_daily.py", "股指期货日线（清表后全量重建）",
-             lambda c: [], "该脚本清空表后拉全量历史，区间参数不适用"),
-        Step("update_stock_info_daily.py", "股票基础信息（最新快照）",
-             lambda c: [], "读取本地 CSV 快照，无历史概念"),
+             lambda c: [], "该脚本清空表后拉全量历史，区间参数不适用", bucket="long"),
+        Step("update_rzrq_ye_daily.py", "融资融券余额",
+             lambda c: [], "脚本固定取最近 600 行（沪深两市各一条/日）", bucket="long"),
         Step("update_stock_daily.py", "个股日线",
-             lambda c: [c.start, c.end]),
-        Step("update_stock_daily_basic_info_daily.py", "个股日度基础指标",
-             lambda c: [c.start, c.end]),
+             lambda c: [c.start_long, c.end], bucket="long"),
         Step("update_stock_daily_ma5_ma30.py", "个股 MA5/MA30 打标",
-             lambda c: [c.start, c.end]),
+             lambda c: [c.start_long, c.end], bucket="long"),
         Step("update_stock_daily_boll.py", "个股布林轨 BOLL",
-             lambda c: [c.start, c.end], "脚本内部自动向前回看 20 根K线"),
-        Step("update_stock_daily_turning_point.py", "个股 turning_point 打标",
-             lambda c: [c.start, c.end]),
-        Step("update_stock_daily_factor.py", "股票技术面因子",
-             lambda c: [c.start, c.end]),
-        Step("update_stock_daily_short_strength.py", "全市场短线强弱得分",
-             lambda c: ["--start", c.start, "--end", c.end]),
-        Step("update_rzrq_ye_daily.py", "融资融券余额（最近约300个交易日）",
-             lambda c: [], "脚本固定取最近 600 行（沪深两市各一条/日）"),
-        Step("update_exchange_market_overview.py", "沪深交易所市场总貌（最新交易日）",
-             lambda c: [], "仅采集当日/最新交易日数据"),
+             lambda c: [c.start_long, c.end], "脚本内部自动向前回看 20 根K线", bucket="long"),
         Step("update_market_index_daily.py", "核心指数日 K 线",
-             lambda c: [c.start, c.end]),
+             lambda c: [c.start_long, c.end], bucket="long"),
         Step("update_etf_daily.py", "ETF 日线行情",
-             lambda c: [c.start, c.end]),
+             lambda c: [c.start_long, c.end], bucket="long"),
+
+        # ── 中期组：拉取最近 30 天 ───────────────────────────────────────
+        Step("update_stock_index_future_daily.py", "股指期货日线（清表后全量重建）",
+             lambda c: [], "该脚本清空表后拉全量历史，区间参数不适用", bucket="mid"),
+        Step("update_stock_daily_factor.py", "股票技术面因子",
+             lambda c: [c.start_mid, c.end], bucket="mid"),
+
+        # ── 短期组：更新最近 3 天 ────────────────────────────────────────
+        Step("update_stock_info_daily.py", "股票基础信息（最新快照）",
+             lambda c: [], "读取本地 CSV 快照，无历史概念", bucket="short"),
+        Step("update_stock_daily_basic_info_daily.py", "个股日度基础指标",
+             lambda c: [c.start_short, c.end], bucket="short"),
+        Step("update_stock_daily_short_strength.py", "全市场短线强弱得分",
+             lambda c: ["--start", c.start_short, "--end", c.end], bucket="short"),
+        Step("update_exchange_market_overview.py", "沪深交易所市场总貌（最新交易日）",
+             lambda c: [], "仅采集当日/最新交易日数据", bucket="short"),
         Step("update_cffex_position.py", "中金所股指期货持仓",
-             lambda c: ["--start", c.start, "--end", c.end]),
-        Step("update_strategy_selected_stock_daily.py", "选股结果 T+10 回测回填",
-             lambda c: [c.start, c.end]),
-        Step("update_index_member.py", "指数成分与权重（最新月份快照）",
-             lambda c: [], "仅取最近可用月份成分，无历史"),
+             lambda c: ["--start", c.start_short, "--end", c.end], bucket="short"),
         Step("update_index_breadth.py", "核心宽基成分股涨跌统计",
-             lambda c: [c.breadth_days], "参数为最近 N 个交易日"),
-        Step("update_stock_dfcf_industry.py", "东方财富行业分类（最新快照）",
-             lambda c: [], "仅更新当前行业归属"),
-        Step("update_stock_holders.py", "十大股东 / 十大流通股东",
-             lambda c: ["--periods", c.holder_periods], "参数为最近 N 个报告期"),
+             lambda c: [c.breadth_days], "参数为最近 N 个交易日", bucket="short"),
+
+        # ── 处理组：数据处理脚本（取最新数据，无区间参数）──────────────────
+        Step("report_market_overview_metricx.py", "大盘概览指标报表",
+             lambda c: [], bucket=None),
+        Step("report_industry_heat.py", "行业热度报表",
+             lambda c: [], bucket=None),
+        Step("select_newhigh_in_120d.py", "近120日区间突破策略",
+             lambda c: [], bucket=None),
+        Step("select_limitup_1d.py", "当日涨停股票策略",
+             lambda c: [], bucket=None),
+        Step("select_2wave_daily.py", "二浪日线选股策略",
+             lambda c: [], bucket=None),
+        Step("select_bottom_bounce.py", "底部反弹选股策略",
+             lambda c: [], bucket=None),
+        Step("select_high_exchange.py", "高换手率选股策略",
+             lambda c: [], bucket=None),
+        Step("select_ma30_xielv.py", "30日均线斜率选股策略",
+             lambda c: [], bucket=None),
     ]
 
 
@@ -114,39 +147,62 @@ def trade_day_start(end_date, days):
     return None
 
 
+def compute_start(end_date, days, trade_days):
+    """根据结束日期与天数计算开始日期（trade_days=True 时从库内取交易日）。"""
+    if trade_days:
+        start_str = trade_day_start(end_date, days)
+        if start_str:
+            return parse_date(start_str)
+        print(f"⚠️ 库内交易日不足 {days} 个，按自然日回退")
+        return end_date - timedelta(days=int(days * 1.5))
+    return end_date - timedelta(days=days)
+
+
 def build_context(args):
-    """计算回补区间及派生参数。"""
+    """计算各组回补区间及派生参数。"""
     end = parse_date(args.end) if args.end else datetime.now().date()
+
+    # --days 显式指定时作为全局天数覆盖三组（向后兼容旧调用与部署脚本）
+    if args.days is not None:
+        long_days = mid_days = short_days = args.days
+    else:
+        long_days = args.long_days
+        mid_days = args.mid_days
+        short_days = args.short_days
+
     if args.start:
         start = parse_date(args.start)
         if start > end:
             raise SystemExit(f"❌ 开始日期 {args.start} 晚于结束日期 {end:%Y%m%d}")
-    elif args.trade_days:
-        start_str = trade_day_start(end, args.days)
-        if start_str:
-            start = parse_date(start_str)
-        else:
-            print(f"⚠️ 库内交易日不足 {args.days} 个，按自然日回退")
-            start = end - timedelta(days=int(args.days * 1.5))
+        start_long = start_mid = start_short = start
     else:
-        start = end - timedelta(days=args.days)
-
-    calendar_days = max(1, (end - start).days)
-    # 指数涨跌统计按交易日取数，用自然日折算近似值
-    breadth_days = (args.days if args.trade_days and not args.start
-                    else max(1, int(calendar_days * 250 / 365)))
-    holder_periods = min(12, max(2, calendar_days // 90 + 2))
+        start_long = compute_start(end, long_days, args.trade_days)
+        start_mid = compute_start(end, mid_days, args.trade_days)
+        start_short = compute_start(end, short_days, args.trade_days)
 
     class Ctx:
         pass
 
     ctx = Ctx()
-    ctx.start = start.strftime("%Y%m%d")
     ctx.end = end.strftime("%Y%m%d")
-    ctx.days = args.days
-    ctx.breadth_days = min(1200, breadth_days)
-    ctx.holder_periods = str(holder_periods)
+    ctx.start_long = start_long.strftime("%Y%m%d")
+    ctx.start_mid = start_mid.strftime("%Y%m%d")
+    ctx.start_short = start_short.strftime("%Y%m%d")
+    ctx.long_days = long_days
+    ctx.mid_days = mid_days
+    ctx.short_days = short_days
+    ctx.breadth_days = min(1200, short_days)  # index_breadth 取最近 N 个交易日
     return ctx
+
+
+def bucket_title(bucket, ctx):
+    if bucket == "long":
+        return f"━━━ 拉取最近 {ctx.long_days} 天的数据（{ctx.start_long} ~ {ctx.end}）━━━"
+    if bucket == "mid":
+        return f"━━━ 拉取最近 {ctx.mid_days} 天的数据（{ctx.start_mid} ~ {ctx.end}）━━━"
+    if bucket == "short":
+        return f"━━━ 更新最近 {ctx.short_days} 天的数据（{ctx.start_short} ~ {ctx.end}）━━━"
+    return "━━━ 执行数据处理脚本（取最新数据）━━━"
 
 
 def tail_file(path, lines=15):
@@ -159,12 +215,18 @@ def tail_file(path, lines=15):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="一键回补最近 N 天数据：按顺序调用各 update_xx.py")
-    parser.add_argument("--days", type=int, default=300,
-                        help="回补天数（默认 300）")
+        description="一键回补历史数据：按时间范围分组调用各 update/select/report 脚本")
+    parser.add_argument("--long-days", type=int, default=DEFAULT_LONG_DAYS,
+                        help=f"长期组回补天数（默认 {DEFAULT_LONG_DAYS}）")
+    parser.add_argument("--mid-days", type=int, default=DEFAULT_MID_DAYS,
+                        help=f"中期组回补天数（默认 {DEFAULT_MID_DAYS}）")
+    parser.add_argument("--short-days", type=int, default=DEFAULT_SHORT_DAYS,
+                        help=f"短期组回补天数（默认 {DEFAULT_SHORT_DAYS}）")
+    parser.add_argument("--days", type=int, default=None,
+                        help="全局回补天数（指定后覆盖长/中/短期三组，兼容旧调用）")
     parser.add_argument("--trade-days", action="store_true",
-                        help="将 --days 视为交易日（从库内 stock_daily_t 取）")
-    parser.add_argument("--start", help="开始日期 YYYYMMDD（优先于 --days）")
+                        help="将天数视为交易日（从库内 stock_daily_t 取）")
+    parser.add_argument("--start", help="开始日期 YYYYMMDD（指定后覆盖各组 start）")
     parser.add_argument("--end", help="结束日期 YYYYMMDD（默认今天）")
     parser.add_argument("--only", help="只执行指定脚本，逗号分隔（支持文件名/去后缀名）")
     parser.add_argument("--skip", help="跳过指定脚本，逗号分隔")
@@ -196,14 +258,21 @@ def main():
     log_dir = LOG_ROOT / f"backfill_{ts}"
 
     print("=" * 88)
-    print("📥 历史数据回补任务")
-    print(f"   日期区间: {ctx.start} ~ {ctx.end}")
+    print("📥 历史数据回补任务（按时间范围分组）")
+    print(f"   结束日期: {ctx.end}  "
+          f"| 长期 {ctx.long_days}天 {ctx.start_long}~{ctx.end}  "
+          f"| 中期 {ctx.mid_days}天 {ctx.start_mid}~{ctx.end}  "
+          f"| 短期 {ctx.short_days}天 {ctx.start_short}~{ctx.end}")
     print(f"   步骤数量: {total}")
     print(f"   日志目录: {log_dir}")
     print(f"   解释器  : {args.python}")
     print("=" * 88)
 
+    last_bucket = object()
     for i, step in enumerate(steps, 1):
+        if step.bucket != last_bucket:
+            print(f"\n{bucket_title(step.bucket, ctx)}")
+            last_bucket = step.bucket
         print(f"  {i:>2}. {step.desc} ({step.script})"
               + (f"  [参数: {' '.join(step.args(ctx))}]" if step.args(ctx) else "")
               + (f"  {step.note}" if step.note else ""))

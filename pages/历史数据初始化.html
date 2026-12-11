@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<link rel="alternate icon" type="image/x-icon" href="/favicon.ico">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>历史数据初始化 - 力矩量化选股平台</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: #f5f7fa; color: #1f2933; }
+  .navbar { position: sticky; top: 0; z-index: 100; display: flex; align-items: center;
+            gap: 16px; padding: 0 20px; height: 56px; background: #1a73e8;
+            box-shadow: 0 2px 6px rgba(0,0,0,.15); }
+  .navbar .brand { display: flex; align-items: center; gap: 10px; margin-right: 8px; text-decoration: none; }
+  .navbar .brand img { height: 40px; width: auto; border-radius: 7px;
+                       box-shadow: 0 1px 4px rgba(0,0,0,.3); background: #0b2545; }
+  .navbar .brand .brand-text { color: #fff; font-size: 17px; font-weight: 600; white-space: nowrap; }
+  .navbar nav { display: flex; gap: 0; height: 100%; }
+  .navbar nav a { display: flex; align-items: center; padding: 0 12px; height: 100%;
+                  white-space: nowrap; color: rgba(255,255,255,.88); font-size: 14px; text-decoration: none; }
+  .navbar nav a:hover { background: #1558b0; color: #fff; }
+  .navbar nav a.active { background: #1558b0; color: #fff; font-weight: 600; }
+
+  .wrap { max-width: 1200px; margin: 24px auto 48px; padding: 0 24px; }
+
+  .tabs { display: flex; gap: 0; margin-top: 18px; border-bottom: 2px solid #e0e6ed; }
+  .tabs a.tab { padding: 10px 24px; font-size: 14px; color: #6b7684;
+                border-bottom: 3px solid transparent; margin-bottom: -2px; text-decoration: none; }
+  .tabs a.tab:hover { color: #1a73e8; }
+  .tabs a.tab.active { color: #1a73e8; font-weight: 600; border-bottom-color: #1a73e8; }
+
+  .page-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+  .page-head h1 { font-size: 22px; margin: 0; }
+  .head-tools { display: flex; align-items: center; gap: 12px; font-size: 13px; color: #6b7684; }
+  .btn { border: 1px solid #1a73e8; background: #fff; color: #1a73e8; border-radius: 6px;
+         padding: 7px 16px; font-size: 13px; cursor: pointer; }
+  .btn:hover { background: #eef4ff; }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
+  .btn.primary { background: #1a73e8; color: #fff; }
+  .btn.primary:hover { background: #1558b0; }
+  .btn.danger { border-color: #d83a3a; color: #d83a3a; background: #fff; }
+  .btn.danger:hover { background: #fdecec; }
+
+  .notice { margin-top: 14px; padding: 10px 14px; border-radius: 8px; font-size: 13px; display: none; }
+  .notice.warn { display: block; background: #fff6e8; color: #9a6404; border: 1px solid #f5d59a; }
+  .notice.err { display: block; background: #fdecec; color: #b02a2a; border: 1px solid #f3bcbc; }
+  .notice.ok { display: block; background: #eaf6ee; color: #15773a; border: 1px solid #bfe4cc; }
+
+  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 4px rgba(16,42,72,.08);
+          padding: 18px 20px; margin-top: 18px; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; color: #1f2933; }
+  .hint { margin: 0 0 10px; font-size: 12.5px; color: #8a94a3; line-height: 1.6; }
+
+  .form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px 20px; }
+  @media (max-width: 700px) { .form-grid { grid-template-columns: 1fr; } }
+  .field label { display: block; font-size: 12.5px; color: #6b7684; margin-bottom: 5px; }
+  .field input[type=text], .field input[type=number], .field input[type=date] {
+    width: 100%; border: 1px solid #d0d7de; border-radius: 6px; padding: 7px 10px;
+    font-size: 13.5px; color: #1f2937; }
+  .field input:focus { outline: none; border-color: #1a73e8; }
+  .field .ph { color: #8a94a3; font-size: 12px; margin-top: 3px; }
+  .checks { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 4px; }
+  .checks label { font-size: 13px; color: #4a5563; cursor: pointer; }
+  .actions { margin-top: 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .actions .sep { color: #c4ccd6; }
+
+  .status-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  @media (max-width: 700px) { .status-row { grid-template-columns: repeat(2, 1fr); } }
+  .kpi { background: #f8fafd; border-radius: 8px; padding: 12px 14px; }
+  .kpi .label { font-size: 12px; color: #6b7684; }
+  .kpi .value { font-size: 18px; font-weight: 700; margin-top: 3px; }
+  .kpi .value.small { font-size: 14px; font-weight: 600; }
+  .v-blue { color: #1a73e8; } .v-green { color: #159947; }
+  .v-red { color: #d83a3a; } .v-gray { color: #6b7684; }
+  .badge { display: inline-block; padding: 3px 12px; border-radius: 12px; font-size: 12.5px; font-weight: 600; }
+  .badge.success { background: #e6f6ec; color: #159947; }
+  .badge.failed, .badge.cancelled { background: #fdecec; color: #d83a3a; }
+  .badge.running { background: #e8f1fe; color: #1a73e8; }
+  .badge.running::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+                           background: #1a73e8; margin-right: 6px; vertical-align: 1px; animation: pulse 1.2s infinite; }
+  .badge.idle { background: #eef1f5; color: #6b7684; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+
+  .log-head { display: flex; justify-content: space-between; align-items: center; margin: 0 0 6px; }
+  .log-head .t { font-size: 12px; color: #6b7684; }
+  .log-box { margin: 0; max-height: 380px; overflow: auto; background: #10233a;
+             color: #d6e2f0; padding: 12px 14px; border-radius: 8px;
+             font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
+  .log-box.empty { background: #f4f6f9; color: #9aa3af; }
+
+  .logs-table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 4px; }
+  .logs-table th, .logs-table td { padding: 9px 8px; text-align: left; border-bottom: 1px solid #edf0f4; }
+  .logs-table th { background: #f0f5ff; color: #1a4480; font-weight: 600; white-space: nowrap; }
+  .logs-table tbody tr:hover { background: #f8fafd; cursor: pointer; }
+  .logs-table .fn { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; color: #1a73e8; }
+  .muted { color: #b4bdc8; }
+
+  .groups { margin: 6px 0 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 700px) { .groups { grid-template-columns: 1fr; } }
+  .group { border: 1px solid #e3e8ef; border-left: 4px solid #8a94a3; border-radius: 8px; padding: 10px 12px; background: #fafbfc; }
+  .group.g-long { border-left-color: #1a73e8; }
+  .group.g-mid { border-left-color: #f0a020; }
+  .group.g-short { border-left-color: #159947; }
+  .group.g-proc { border-left-color: #7b61ff; }
+  .group .g-head { font-size: 13px; font-weight: 600; color: #1f2933; }
+  .group .g-head b { color: #1a73e8; }
+  .group.g-mid .g-head b { color: #c77a00; }
+  .group.g-short .g-head b { color: #159947; }
+  .group .g-sub { font-size: 11.5px; color: #8a94a3; font-weight: 400; margin-left: 6px; }
+  .group .g-body { font-size: 11.5px; color: #5a6472; margin-top: 5px; line-height: 1.6; word-break: break-all; }
+</style>
+</head>
+<body>
+
+<header class="navbar">
+  <a class="brand" href="/" title="力矩量化选股平台">
+    <img src="/static/logo.png" alt="力矩量化选股平台 logo">
+    <span class="brand-text">力矩量化选股平台</span>
+  </a>
+  <nav>
+    <a href="/strategy">选股策略</a>
+    <a href="/backtest">策略回测与分析</a>
+    <a href="/market-overview">大盘指标概览</a>
+    <a href="/industry-heat">行业热度</a>
+    <a href="/my_stocks">我的股票池</a>
+    <a href="/monitor">股票监控</a>
+    <a href="/analyzer">智能分析</a>
+    <a href="/stock-detail">个股详情</a>
+    <a href="/etf">ETF专区</a>
+    <a href="/cron" class="active">数据同步与任务监控</a>
+    <a href="/about">关于力矩量化</a>
+  </nav>
+</header>
+
+<main class="wrap">
+  <div class="tabs">
+    <a class="tab" href="/manual-tasks">手动任务</a>
+    <a class="tab" href="/cron">例行任务监控</a>
+    <a class="tab" href="/data-monitor">数据完整性监控</a>
+    <a class="tab active" href="/backfill">历史数据初始化</a>
+  </div>
+
+  <div class="page-head" style="margin-top:18px">
+    <h1>历史数据初始化</h1>
+    <div class="head-tools">
+      <button class="btn" id="refreshBtn">刷新状态</button>
+    </div>
+  </div>
+
+  <div id="notice" class="notice"></div>
+
+  <div class="card">
+    <h2>回补参数</h2>
+    <p class="hint">
+      调用 <code>run_update_history.py</code> 按<strong>时间范围分组</strong>回补历史数据：长期组拉基础行情与技术指标、中期组拉因子、短期组更新快照与日度指标、最后执行报表与选股策略。建议先用【试运行预览】确认各组日期区间，再正式开始。
+    </p>
+
+    <div class="groups">
+      <div class="group g-long">
+        <div class="g-head">长期组 · 最近 <b id="gLong">200</b> 天 <span class="g-sub">基础行情与技术指标</span></div>
+        <div class="g-body">update_stock_index_daily · update_rzrq_ye_daily · update_stock_daily · update_stock_daily_ma5_ma30 · update_stock_daily_boll · update_market_index_daily · update_etf_daily</div>
+      </div>
+      <div class="group g-mid">
+        <div class="g-head">中期组 · 最近 <b id="gMid">30</b> 天 <span class="g-sub">股指期货与技术因子</span></div>
+        <div class="g-body">update_stock_index_future_daily · update_stock_daily_factor</div>
+      </div>
+      <div class="group g-short">
+        <div class="g-head">短期组 · 最近 <b id="gShort">3</b> 天 <span class="g-sub">快照、日度指标与市场统计</span></div>
+        <div class="g-body">update_stock_info_daily · update_stock_daily_basic_info_daily · update_stock_daily_short_strength · update_exchange_market_overview · update_cffex_position · update_index_breadth</div>
+      </div>
+      <div class="group g-proc">
+        <div class="g-head">处理组 · 取最新数据 <span class="g-sub">报表与选股策略（无区间参数）</span></div>
+        <div class="g-body">report_market_overview_metricx · report_industry_heat · select_newhigh_in_120d · select_limitup_1d · select_2wave_daily · select_bottom_bounce · select_high_exchange · select_ma30_xielv</div>
+      </div>
+    </div>
+
+    <div class="form-grid">
+      <div class="field">
+        <label for="longDays">长期组天数</label>
+        <input type="number" id="longDays" value="200" min="1">
+        <div class="ph">默认 200</div>
+      </div>
+      <div class="field">
+        <label for="midDays">中期组天数</label>
+        <input type="number" id="midDays" value="30" min="1">
+        <div class="ph">默认 30</div>
+      </div>
+      <div class="field">
+        <label for="shortDays">短期组天数</label>
+        <input type="number" id="shortDays" value="3" min="1">
+        <div class="ph">默认 3</div>
+      </div>
+      <div class="field">
+        <label for="endDate">结束日期</label>
+        <input type="date" id="endDate">
+        <div class="ph">留空默认今天；各组 start = 结束日期 − 对应天数</div>
+      </div>
+    </div>
+    <div class="checks">
+      <label><input type="checkbox" id="tradeDays"> 按交易日回溯（--trade-days，将天数视为交易日）</label>
+      <label><input type="checkbox" id="failFast"> 失败即停（--fail-fast，默认失败继续）</label>
+    </div>
+    <div class="actions">
+      <button class="btn" id="previewBtn">试运行预览</button>
+      <button class="btn primary" id="runBtn">开始回补</button>
+      <button class="btn danger" id="cancelBtn" style="display:none">取消任务</button>
+    </div>
+  </div>
+
+  <div class="card" id="planCard" style="display:none">
+    <h2>执行计划预览</h2>
+    <p class="log-head"><span class="t" id="planCmd"></span></p>
+    <pre class="log-box" id="planBox"></pre>
+  </div>
+
+  <div class="card">
+    <h2>当前任务</h2>
+    <div class="status-row">
+      <div class="kpi"><div class="label">状态</div><div class="value" id="kStatus">—</div></div>
+      <div class="kpi"><div class="label">开始时间</div><div class="value small" id="kStart">—</div></div>
+      <div class="kpi"><div class="label">结束时间</div><div class="value small" id="kEnd">—</div></div>
+      <div class="kpi"><div class="label">耗时</div><div class="value small" id="kDur">—</div></div>
+    </div>
+    <p class="log-head" style="margin-top:12px">
+      <span class="t">参数：<span id="kParams" class="muted">—</span></span>
+      <span class="t">PID：<span id="kPid" class="muted">—</span> · 日志：<span id="kLog" class="muted">—</span></span>
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>实时日志</h2>
+    <p class="log-head"><span class="t" id="liveLogTitle">暂无运行日志</span></p>
+    <pre class="log-box empty" id="liveLog">（启动回补后，日志将在此实时显示）</pre>
+  </div>
+
+  <div class="card">
+    <h2>历史回补记录</h2>
+    <table class="logs-table">
+      <thead><tr><th>日志文件</th><th>修改时间</th><th>大小</th></tr></thead>
+      <tbody id="logsBody"><tr><td colspan="3" class="muted">加载中…</td></tr></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const notice = $('notice');
+let currentLog = null;
+let pollTimer = null;
+let lastStatus = null;
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function toYmd(v) { return v ? String(v).replace(/-/g, '') : ''; }
+function fmtSize(n) {
+  if (n == null) return '—';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(2) + ' MB';
+}
+function showNotice(msg, type) {
+  notice.className = 'notice ' + (type || '');
+  notice.textContent = msg;
+  if (type) setTimeout(() => { notice.className = 'notice'; notice.textContent = ''; }, 6000);
+}
+
+function collectParams() {
+  return {
+    end: toYmd($('endDate').value),
+    long_days: parseInt($('longDays').value, 10) || 200,
+    mid_days: parseInt($('midDays').value, 10) || 30,
+    short_days: parseInt($('shortDays').value, 10) || 3,
+    trade_days: $('tradeDays').checked,
+    fail_fast: $('failFast').checked,
+  };
+}
+
+function statusBadge(s) {
+  const map = { idle: '空闲', running: '运行中', success: '成功', failed: '失败', cancelled: '已取消' };
+  return '<span class="badge ' + (s || 'idle') + '">' + (map[s] || s || '—') + '</span>';
+}
+
+function fmtParams(p) {
+  if (!p) return '—';
+  const parts = [];
+  parts.push('长期' + (p.long_days || 200) + '天');
+  parts.push('中期' + (p.mid_days || 30) + '天');
+  parts.push('短期' + (p.short_days || 3) + '天');
+  if (p.days) parts.push('全局days=' + p.days);
+  if (p.end) parts.push('结束=' + p.end);
+  if (p.start) parts.push('开始=' + p.start);
+  if (p.trade_days) parts.push('交易日');
+  if (p.fail_fast) parts.push('fail-fast');
+  return parts.join(' · ');
+}
+
+function setRunUI(running) {
+  $('previewBtn').disabled = running;
+  $('runBtn').disabled = running;
+  $('cancelBtn').style.display = running ? '' : 'none';
+}
+
+async function doPreview() {
+  $('planCard').style.display = '';
+  $('planBox').textContent = '生成中…';
+  $('planCmd').textContent = '';
+  try {
+    const r = await fetch('/api/backfill/plan', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(collectParams()),
+    });
+    const j = await r.json();
+    if (!r.ok || j.error) { showNotice(j.error || '预览失败', 'err'); $('planBox').textContent = j.error || '预览失败'; return; }
+    $('planCmd').textContent = '命令参数：' + (j.cmd || []).join(' ');
+    $('planBox').textContent = j.output || '（无输出）';
+  } catch (e) {
+    $('planBox').textContent = '请求失败：' + e;
+  }
+}
+
+async function doStart() {
+  if (!confirm('确认开始历史数据回补？\n\n' + fmtParams(collectParams()))) return;
+  try {
+    const r = await fetch('/api/backfill/run', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(collectParams()),
+    });
+    const j = await r.json();
+    if (!r.ok || j.error) { showNotice(j.error || '启动失败', 'err'); return; }
+    showNotice('回补任务已启动', 'ok');
+    await pollOnce();
+  } catch (e) {
+    showNotice('请求失败：' + e, 'err');
+  }
+}
+
+async function doCancel() {
+  if (!confirm('确认取消当前回补任务？（已开始的子步骤可能仍会执行到结束）')) return;
+  try {
+    const r = await fetch('/api/backfill/cancel', { method: 'POST' });
+    const j = await r.json();
+    if (!r.ok) showNotice(j.error || '取消失败', 'err');
+    else showNotice('已发送取消请求', 'ok');
+    await pollOnce();
+  } catch (e) {
+    showNotice('请求失败：' + e, 'err');
+  }
+}
+
+function renderStatus(st) {
+  lastStatus = st;
+  $('kStatus').innerHTML = statusBadge(st.status);
+  $('kStart').textContent = st.start || '—';
+  $('kEnd').textContent = st.end || '—';
+  $('kDur').textContent = (st.duration != null ? (st.duration + ' s') : '—');
+  $('kParams').textContent = fmtParams(st.params);
+  $('kPid').textContent = st.pid != null ? st.pid : '—';
+  $('kLog').textContent = st.log || '—';
+  const running = st.status === 'running';
+  setRunUI(running);
+  if (st.log && st.log !== currentLog) {
+    currentLog = st.log;
+    $('liveLogTitle').textContent = currentLog + '（实时尾部）';
+  }
+  if (running && currentLog) loadLog(currentLog, $('liveLog'), 4000, false);
+  else if (currentLog) loadLog(currentLog, $('liveLog'), 4000, false); // final refresh
+  if (st.status === 'success') showNotice('回补完成', 'ok');
+  if (st.status === 'failed') showNotice('回补失败，请查看日志', 'err');
+  if (st.status === 'cancelled') showNotice('回补已取消', 'warn');
+}
+
+async function loadLog(file, box, tail) {
+  if (!file) return;
+  try {
+    const r = await fetch('/api/cron_log?src=manual&file=' + encodeURIComponent(file) + '&tail=' + (tail || 4000));
+    const d = await r.json();
+    if (!r.ok) { box.classList.add('empty'); box.textContent = '读取失败：' + (d.error || r.status); return; }
+    box.classList.remove('empty');
+    box.textContent = d.content || '（日志为空）';
+    if (box === $('liveLog')) {
+      const suffix = d.truncated ? '（仅显示末尾 ' + (tail || 4000) + ' 行）' : '（全部内容）';
+      $('liveLogTitle').textContent = (d.file || file) + ' ' + suffix;
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (e) {
+    box.classList.add('empty');
+    box.textContent = '（日志加载失败：' + e + '）';
+  }
+}
+
+async function pollOnce() {
+  try {
+    const r = await fetch('/api/backfill/status');
+    const j = await r.json();
+    renderStatus(j);
+  } catch (e) { /* ignore transient */ }
+  schedulePoll();
+}
+
+function schedulePoll() {
+  if (pollTimer) clearTimeout(pollTimer);
+  const running = lastStatus && lastStatus.status === 'running';
+  pollTimer = setTimeout(pollOnce, running ? 3000 : 8000);
+}
+
+async function loadPastLogs() {
+  try {
+    const r = await fetch('/api/backfill/logs');
+    const j = await r.json();
+    const tb = $('logsBody');
+    const logs = (j.logs || []);
+    if (!logs.length) {
+      tb.innerHTML = '<tr><td colspan="3" class="muted">暂无回补记录</td></tr>';
+      return;
+    }
+    tb.innerHTML = logs.map(l =>
+      '<tr data-file="' + esc(l.file) + '">' +
+      '<td class="fn">' + esc(l.file) + '</td>' +
+      '<td>' + esc(l.mtime) + '</td>' +
+      '<td>' + fmtSize(l.size) + '</td></tr>'
+    ).join('');
+    tb.querySelectorAll('tr[data-file]').forEach(tr => {
+      tr.addEventListener('click', () => {
+        const f = tr.getAttribute('data-file');
+        currentLog = f;
+        $('liveLogTitle').textContent = f + '（点击「刷新状态」可切回当前任务日志）';
+        loadLog(f, $('liveLog'), 20000, true);
+        $('liveLog').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+  } catch (e) {
+    $('logsBody').innerHTML = '<tr><td colspan="3" class="muted">加载失败：' + esc(e) + '</td></tr>';
+  }
+}
+
+// prefill end date = today (YYYY-MM-DD)
+(function () {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  $('endDate').value = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+})();
+
+// 分组概览天数随输入实时同步
+(['longDays','midDays','shortDays']).forEach(id => {
+  const map = {longDays:'gLong', midDays:'gMid', shortDays:'gShort'};
+  const sync = () => { $(map[id]).textContent = $(id).value || '0'; };
+  $(id).addEventListener('input', sync);
+  sync();
+});
+
+$('refreshBtn').addEventListener('click', () => { pollOnce(); loadPastLogs(); });
+$('previewBtn').addEventListener('click', doPreview);
+$('runBtn').addEventListener('click', doStart);
+$('cancelBtn').addEventListener('click', doCancel);
+
+pollOnce();
+loadPastLogs();
+</script>
+</body>
+</html>

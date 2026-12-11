@@ -33,7 +33,8 @@ VALID_PHASES = ("WAVE2_OBSERVE", "WAVE2_END_SIGNAL", "WAVE3_EARLY")
 
 # 中文显示
 plt.rcParams["font.sans-serif"] = ["PingFang SC", "Hiragino Sans GB",
-                                   "Arial Unicode MS", "STHeiti"]
+                                   "Arial Unicode MS", "STHeiti",
+                                   "Microsoft YaHei", "SimHei"]
 plt.rcParams["axes.unicode_minus"] = False
 UP, DOWN = "#c0392b", "#1e8e5a"   # A股约定：涨红跌绿
 

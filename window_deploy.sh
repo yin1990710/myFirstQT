@@ -389,6 +389,8 @@ APP_BAT="${INSTALL_DIR}/start_app.bat"
 {
     printf '@echo off\r\n'
     printf 'cd /d "%s"\r\n' "${INSTALL_WIN}"
+    printf 'set PYTHONIOENCODING=utf-8\r\n'
+    printf 'set PYTHONUTF8=1\r\n'
     printf ':loop\r\n'
     printf '"%%~dp0.venv\\Scripts\\python.exe" app.py >> "%%~dp0logs\\app.log" 2>&1\r\n'
     printf 'timeout /t 5 /nobreak >nul\r\n'

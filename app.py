@@ -52,6 +52,12 @@ import tempfile
 import time
 from datetime import datetime, timedelta
 
+# 跨平台：强制本进程及所有子进程（手动任务/选股/智能分析/OCR）的 stdout/stderr
+# 与文本 IO 走 UTF-8，避免 Windows 默认 GBK 导致中文日志乱码（日志文件以 utf-8 回读）。
+# 必须在启动任何子进程前设置；os.execv 重入 venv 时也会继承该环境变量。
+os.environ.setdefault('PYTHONIOENCODING', 'utf-8')
+os.environ.setdefault('PYTHONUTF8', '1')
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(BASE_DIR)
 
@@ -61,15 +67,17 @@ _VENV_PY = (os.path.join(BASE_DIR, '.venv', 'Scripts', 'python.exe')
 
 
 def _bash_path():
-    """返回可用的 bash 路径（Windows 下自动定位 Git Bash）。"""
+    """返回可用的 bash 路径（Windows 下自动定位 Git Bash；找不到返回 None）。"""
     if os.name != 'nt':
         return '/bin/bash'
+    import shutil
     for p in (r'C:\Program Files\Git\bin\bash.exe',
               r'C:\Program Files\Git\usr\bin\bash.exe',
               r'C:\Program Files (x86)\Git\bin\bash.exe'):
         if os.path.exists(p):
             return p
-    return 'bash'
+    # Git 已加入系统 PATH（或 WSL 提供）时，退回到 PATH 查找
+    return shutil.which('bash')
 
 
 def _bash_script_arg(path):
@@ -487,7 +495,9 @@ def api_my_stocks():
 
     仅做请求转发与响应，业务逻辑由 controller_my_stocks.get_account_stocks() 封装。
     """
-    account = request.args.get('account') or session.get('account') or ''
+    account = (session.get('account') or '').strip()
+    if not account:
+        return jsonify({'error': '未登录'}), 401
 
     from controller_my_stocks import get_account_stocks
     result = get_account_stocks(account)
@@ -500,7 +510,7 @@ def api_my_stocks():
 @app.route('/api/my_stocks/check')
 def api_my_stocks_check():
     """检查股票是否已在当前账号的股票池中（K线浮层初始化按钮状态用）。"""
-    account = request.args.get('account') or session.get('account') or ''
+    account = (session.get('account') or '').strip()
     ts_code = (request.args.get('ts_code') or '').strip().upper()
     if not account or not ts_code:
         return jsonify({'ok': True, 'in_pool': False})
@@ -518,7 +528,9 @@ def api_my_stocks_add():
     请求体：{account: 'luckboy', stocks: [{ts_code, stock_name, selected_date, strategy_name}, ...]}
     """
     data = request.get_json(silent=True) or {}
-    account = (data.get('account') or session.get('account') or '').strip()
+    account = (session.get('account') or '').strip()
+    if not account:
+        return jsonify({'error': '未登录'}), 401
     stocks = data.get('stocks') or []
 
     from controller_my_stocks import add_to_my_stocks
@@ -536,7 +548,9 @@ def api_my_stocks_remove():
     请求体：{ts_codes: [ts_code, ...]}（account 取当前登录 session）
     """
     data = request.get_json(silent=True) or {}
-    account = (data.get('account') or session.get('account') or '').strip()
+    account = (session.get('account') or '').strip()
+    if not account:
+        return jsonify({'error': '未登录'}), 401
     ts_codes = data.get('ts_codes') or []
 
     from controller_my_stocks import remove_from_my_stocks
@@ -731,10 +745,13 @@ class AnalyzerTaskManager:
         cmd = [_analyzer_python(), os.path.join(ANALYZER_PKG_DIR, 'analyze.py'),
                task.code6, '--out', ANALYZER_DIR, '--no-md', '--quiet']
         env = dict(os.environ)
-        env['PATH'] = '/usr/local/bin:/usr/bin:/bin:' + env.get('PATH', '')
+        # 仅类 Unix 需要把 Homebrew 等路径前置；Windows 上这些 PATH 项无效且无意义
+        if os.name != 'nt':
+            env['PATH'] = '/usr/local/bin:/usr/bin:/bin:' + env.get('PATH', '')
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True,
-                                  timeout=600, cwd=ANALYZER_PKG_DIR, env=env)
+                                  timeout=600, cwd=ANALYZER_PKG_DIR, env=env,
+                                  encoding='utf-8')
         except subprocess.TimeoutExpired:
             task.status = 'error'
             task.error = '分析超时（超过10分钟），请稍后重试'
@@ -864,7 +881,7 @@ def api_stock_analyzer_image_ocr():
         cmd = [py, os.path.join(BASE_DIR, 'module_stock_graph_orc.py'),
                tmp, '--json', '--top', '20']
         proc = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=120, cwd=BASE_DIR)
+                              timeout=120, cwd=BASE_DIR, encoding='utf-8')
     except subprocess.TimeoutExpired:
         return jsonify({'ok': False, 'error': '图片识别超时，请检查图片内容'}), 500
     finally:
@@ -958,6 +975,12 @@ def data_monitor():
 def manual_tasks():
     """手动任务页：展示策略选股结果页【运行策略】提交的选股脚本执行记录。"""
     return send_from_directory(PAGE_DIR, '手动任务.html')
+
+
+@app.route('/backfill')
+def backfill_page():
+    """历史数据初始化页：可视化调用 run_update_history.py 回补历史数据。"""
+    return send_from_directory(PAGE_DIR, '历史数据初始化.html')
 
 
 @app.route('/api/manual_tasks')
@@ -2165,13 +2188,18 @@ def api_cron_run_all():
         script_path = os.path.join(BASE_DIR, _RUN_ALL_SCRIPT)
         if not os.path.isfile(script_path):
             return jsonify({'error': '编排脚本不存在'}), 404
+        # Windows 上该流程依赖 Git Bash；未安装时给出明确提示，避免模糊的启动失败
+        bash_exe = _bash_path()
+        if not bash_exe:
+            return jsonify({'error': '未找到 bash：请先安装 Git for Windows'
+                                      '（https://git-scm.com/download/win）后重试'}), 503
 
         os.makedirs(MANUAL_LOG_DIR, exist_ok=True)
         started = datetime.now()
         log_name = 'manual_run_all_%s.log' % started.strftime('%Y%m%d_%H%M%S')
         log_fp = open(os.path.join(MANUAL_LOG_DIR, log_name), 'a', encoding='utf-8')
         try:
-            proc = subprocess.Popen([_bash_path(), _bash_script_arg(script_path)],
+            proc = subprocess.Popen([bash_exe, _bash_script_arg(script_path)],
                                     cwd=BASE_DIR, stdout=log_fp, stderr=subprocess.STDOUT)
         except OSError as e:
             log_fp.close()
@@ -2192,6 +2220,276 @@ def api_cron_run_all_status():
     """查询全量编排脚本的执行状态。"""
     with _run_all_lock:
         return jsonify(dict(_run_all_state))
+
+
+# ---------------------------------------------------------------------------
+# 历史数据初始化：可视化调用 run_update_history.py 回补历史数据
+#   - /backfill                 页面
+#   - /api/backfill/plan        POST：以 --dry-run 生成执行计划并返回文本
+#   - /api/backfill/run         POST：后台启动回补（单实例）
+#   - /api/backfill/status      GET：查询当前任务状态
+#   - /api/backfill/cancel      POST：取消正在运行的任务
+#   - /api/backfill/logs        GET：列出最近的回补日志文件
+#   日志写入 manual_logs/manual_backfill_*.log，复用 /api/cron_log 读取
+# ---------------------------------------------------------------------------
+_BACKFILL_SCRIPT = 'run_update_history.py'
+_backfill_state = {'status': 'idle'}   # idle | running | success | failed | cancelled
+_backfill_lock = threading.Lock()
+_backfill_date_re = re.compile(r'^\d{8}$')
+_backfill_name_re = re.compile(r'^[A-Za-z0-9_.-]+$')
+_backfill_log_re = re.compile(r'^manual_backfill_\d{8}_\d{6}\.log$')
+
+
+def _backfill_python():
+    """选择执行回补脚本的解释器：优先项目 venv，否则当前解释器。"""
+    if os.path.exists(_VENV_PY):
+        return _VENV_PY
+    return sys.executable
+
+
+def _backfill_parse_params(data):
+    """从 JSON 请求体解析并校验回补参数，返回 (params_dict, error_msg)。"""
+    data = data or {}
+
+    def s(k):
+        return (data.get(k) or '').strip()
+
+    start = s('start')
+    end = s('end')
+    if start and not _backfill_date_re.match(start):
+        return None, '开始日期格式应为 YYYYMMDD'
+    if end and not _backfill_date_re.match(end):
+        return None, '结束日期格式应为 YYYYMMDD'
+    if start and end and start > end:
+        return None, '开始日期不能晚于结束日期'
+
+    def parse_int(key, default, label):
+        raw = data.get(key)
+        if raw is None or raw == '':
+            return default, None
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            return None, '%s必须为整数' % label
+        return val, None
+
+    # 兼容旧调用：传了 days 则作为全局天数覆盖三组；否则按分组默认值
+    days, err = parse_int('days', None, '回补天数')
+    if err:
+        return None, err
+    if days is not None and days < 1:
+        return None, '回补天数必须 >= 1'
+
+    long_days, err = parse_int('long_days', 200, '长期天数')
+    if err:
+        return None, err
+    mid_days, err = parse_int('mid_days', 30, '中期天数')
+    if err:
+        return None, err
+    short_days, err = parse_int('short_days', 3, '短期天数')
+    if err:
+        return None, err
+    for label, val in (('长期天数', long_days), ('中期天数', mid_days), ('短期天数', short_days)):
+        if val < 1:
+            return None, '%s必须 >= 1' % label
+
+    try:
+        timeout = int(data.get('timeout', 0))
+    except (TypeError, ValueError):
+        return None, '单步超时必须为整数'
+    if timeout < 0:
+        return None, '单步超时不能为负数'
+
+    only = s('only')
+    skip = s('skip')
+    for label, val in (('仅执行脚本', only), ('跳过脚本', skip)):
+        for tok in val.split(','):
+            tok = tok.strip()
+            if tok and not _backfill_name_re.match(tok):
+                return None, '%s含非法字符：%s' % (label, tok)
+
+    return {
+        'start': start, 'end': end, 'days': days,
+        'long_days': long_days, 'mid_days': mid_days, 'short_days': short_days,
+        'trade_days': bool(data.get('trade_days')),
+        'only': only, 'skip': skip,
+        'fail_fast': bool(data.get('fail_fast')),
+        'timeout': timeout,
+    }, None
+
+
+def _backfill_build_cmd(params, dry_run):
+    """根据参数构造 run_update_history.py 的命令行参数列表。"""
+    cmd = [_backfill_python(), os.path.join(BASE_DIR, _BACKFILL_SCRIPT)]
+    if params['start']:
+        cmd += ['--start', params['start']]
+    if params['end']:
+        cmd += ['--end', params['end']]
+    if params.get('days'):
+        cmd += ['--days', str(params['days'])]
+    else:
+        cmd += ['--long-days', str(params['long_days']),
+                '--mid-days', str(params['mid_days']),
+                '--short-days', str(params['short_days'])]
+    if params['trade_days']:
+        cmd += ['--trade-days']
+    if params['only']:
+        cmd += ['--only', params['only']]
+    if params['skip']:
+        cmd += ['--skip', params['skip']]
+    if params['fail_fast']:
+        cmd += ['--fail-fast']
+    cmd += ['--timeout', str(params['timeout'])]
+    if dry_run:
+        cmd += ['--dry-run']
+    return cmd
+
+
+def _backfill_public_state():
+    """返回不含 proc 句柄的状态快照（可 JSON 序列化）。"""
+    with _backfill_lock:
+        return {k: v for k, v in _backfill_state.items() if k != 'proc'}
+
+
+def _reap_backfill_process(started, log_fp):
+    """后台等待回补脚本结束并回写状态。"""
+    with _backfill_lock:
+        proc = _backfill_state.get('proc')
+    rc = None
+    if proc is not None:
+        rc = proc.wait()
+    try:
+        log_fp.close()
+    except OSError:
+        pass
+    ended = datetime.now()
+    with _backfill_lock:
+        if _backfill_state.get('status') == 'cancelled':
+            status = 'cancelled'
+        else:
+            status = 'success' if rc == 0 else 'failed'
+        _backfill_state.update(
+            status=status,
+            end=ended.strftime('%Y-%m-%d %H:%M:%S'),
+            rc=rc,
+            duration=round((ended - started).total_seconds(), 1),
+        )
+        _backfill_state.pop('proc', None)
+
+
+@app.route('/api/backfill/plan', methods=['POST'])
+def api_backfill_plan():
+    """试运行预览：以 --dry-run 执行回补脚本，返回执行计划文本。"""
+    params, err = _backfill_parse_params(request.get_json(silent=True))
+    if err:
+        return jsonify({'error': err}), 400
+    cmd = _backfill_build_cmd(params, dry_run=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding='utf-8', timeout=60, cwd=BASE_DIR)
+    except subprocess.TimeoutExpired:
+        return jsonify({'error': '生成执行计划超时'}), 504
+    except OSError as e:
+        return jsonify({'error': '启动失败: %s' % e}), 500
+    out = proc.stdout or ''
+    if proc.stderr:
+        out += '\n[stderr]\n' + proc.stderr
+    return jsonify({'ok': True, 'cmd': cmd[1:], 'output': out,
+                    'rc': proc.returncode})
+
+
+@app.route('/api/backfill/run', methods=['POST'])
+def api_backfill_run():
+    """后台启动历史数据回补（单实例：同时只允许一个回补任务）。"""
+    params, err = _backfill_parse_params(request.get_json(silent=True))
+    if err:
+        return jsonify({'error': err}), 400
+    script_path = os.path.join(BASE_DIR, _BACKFILL_SCRIPT)
+    if not os.path.isfile(script_path):
+        return jsonify({'error': '回补脚本不存在'}), 404
+
+    with _backfill_lock:
+        if _backfill_state.get('status') == 'running':
+            return jsonify({'error': '已有回补任务正在执行，请勿重复触发',
+                            'state': _backfill_public_state()}), 409
+        os.makedirs(MANUAL_LOG_DIR, exist_ok=True)
+        started = datetime.now()
+        log_name = 'manual_backfill_%s.log' % started.strftime('%Y%m%d_%H%M%S')
+        log_fp = open(os.path.join(MANUAL_LOG_DIR, log_name), 'a', encoding='utf-8')
+        cmd = _backfill_build_cmd(params, dry_run=False)
+        try:
+            proc = subprocess.Popen(cmd, cwd=BASE_DIR,
+                                    stdout=log_fp, stderr=subprocess.STDOUT)
+        except OSError as e:
+            log_fp.close()
+            return jsonify({'error': '启动失败: %s' % e}), 500
+        _backfill_state.clear()
+        _backfill_state.update(
+            status='running',
+            start=started.strftime('%Y-%m-%d %H:%M:%S'),
+            end=None, rc=None, duration=None,
+            log=log_name, pid=proc.pid,
+            params={k: params[k] for k in
+                    ('start', 'end', 'days', 'long_days', 'mid_days',
+                     'short_days', 'trade_days',
+                     'only', 'skip', 'fail_fast', 'timeout')},
+            proc=proc,
+        )
+    threading.Thread(target=_reap_backfill_process,
+                     args=(started, log_fp), daemon=True).start()
+    return jsonify({'ok': True, 'state': _backfill_public_state()}), 202
+
+
+@app.route('/api/backfill/status')
+def api_backfill_status():
+    """查询当前回补任务状态。"""
+    return jsonify(_backfill_public_state())
+
+
+@app.route('/api/backfill/cancel', methods=['POST'])
+def api_backfill_cancel():
+    """取消正在运行的回补任务。"""
+    with _backfill_lock:
+        proc = _backfill_state.get('proc')
+        if _backfill_state.get('status') != 'running' or proc is None:
+            return jsonify({'ok': False, 'error': '没有正在运行的回补任务'}), 404
+        _backfill_state['status'] = 'cancelled'
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+    except OSError:
+        pass
+    return jsonify({'ok': True, 'message': '已发送取消请求'})
+
+
+@app.route('/api/backfill/logs')
+def api_backfill_logs():
+    """列出最近的回补日志文件（manual_logs/manual_backfill_*.log）。"""
+    items = []
+    try:
+        for name in os.listdir(MANUAL_LOG_DIR):
+            if not _backfill_log_re.match(name):
+                continue
+            path = os.path.join(MANUAL_LOG_DIR, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            items.append({
+                'file': name,
+                'mtime': datetime.fromtimestamp(st.st_mtime)
+                    .strftime('%Y-%m-%d %H:%M:%S'),
+                'size': st.st_size,
+            })
+    except OSError:
+        pass
+    items.sort(key=lambda x: x['file'], reverse=True)
+    return jsonify({'logs': items[:50]})
 
 
 # ---------------------------------------------------------------------------
@@ -2659,11 +2957,26 @@ def api_strategy_analysis_samples():
     return jsonify({'rows': rows, 'total': len(rows)})
 
 
-def _holding_market_value(cur):
-    """计算当前持仓市值：各股票剩余股数 × 最近一个交易日收盘价（股票优先，ETF兜底）。"""
+# 模拟账户初始本金（与收益曲线 INITIAL 保持一致）
+TRADE_INITIAL_CAPITAL = 1000000.0
+
+
+def _ensure_account_row(cur, account):
+    """若账户在 user_account_t 中无余额记录，则按初始本金自动创建（幂等）。"""
+    cur.execute("SELECT 1 FROM user_account_t WHERE account=%s", (account,))
+    if not cur.fetchone():
+        cur.execute(
+            "INSERT INTO user_account_t (account, float_yu_e, available_yu_e) "
+            "VALUES (%s, %s, %s)",
+            (account, TRADE_INITIAL_CAPITAL, TRADE_INITIAL_CAPITAL))
+
+
+def _holding_market_value(cur, account):
+    """计算当前账号持仓市值：各股票剩余股数 × 最近一个交易日收盘价（股票优先，ETF兜底）。"""
     cur.execute(
         "SELECT ts_code, SUM(CASE WHEN trade_type='买入' THEN volume ELSE -volume END) AS qty "
-        "FROM user_stock_trade_t GROUP BY ts_code HAVING qty > 0")
+        "FROM user_stock_trade_t WHERE account=%s GROUP BY ts_code HAVING qty > 0",
+        (account,))
     total = 0.0
     for r in cur.fetchall() or []:
         qty = int(r['qty'] or 0)
@@ -2694,14 +3007,13 @@ def api_account_balance():
         return jsonify({'error': '数据库连接失败'}), 500
     try:
         with conn.cursor() as cur:
+            _ensure_account_row(cur, account)
             cur.execute(
                 "SELECT available_yu_e, float_yu_e FROM user_account_t WHERE account=%s",
                 (account,))
             row = cur.fetchone()
-            if not row:
-                return jsonify({'error': '未找到账户余额记录'}), 404
             available = float(row['available_yu_e'])
-            holding = _holding_market_value(cur)
+            holding = _holding_market_value(cur, account)
             float_yu_e = round(available + holding, 2)
             cur.execute(
                 "UPDATE user_account_t SET float_yu_e=%s WHERE account=%s",
@@ -2729,19 +3041,22 @@ def api_stock_trade():
     if request.method == 'GET':
         code = request.args.get('code', '').strip()
         trade_date = request.args.get('trade_date', '').strip().replace('-', '')
+        account = session.get('account') or ''
         if not code:
             return jsonify({'error': '缺少 code 参数'}), 400
+        if not account:
+            return jsonify({'rows': []})   # 未登录不展示任何买卖标记
         if trade_date:
             rows = query_db(
                 "SELECT id, ts_code, stock_name, trade_date, price, volume, trade_type "
-                "FROM user_stock_trade_t WHERE ts_code=%s AND trade_date=%s ORDER BY id DESC",
-                (code, trade_date))
+                "FROM user_stock_trade_t WHERE account=%s AND ts_code=%s AND trade_date=%s ORDER BY id DESC",
+                (account, code, trade_date))
         else:
             # 不传交易日：返回该股票全部买卖记录（用于K线B/S标记）
             rows = query_db(
                 "SELECT id, ts_code, stock_name, trade_date, price, volume, trade_type "
-                "FROM user_stock_trade_t WHERE ts_code=%s ORDER BY trade_date DESC, id DESC LIMIT 500",
-                (code,))
+                "FROM user_stock_trade_t WHERE account=%s AND ts_code=%s ORDER BY trade_date DESC, id DESC LIMIT 500",
+                (account, code))
         if rows is None:
             return jsonify({'error': '数据库连接失败'}), 500
         for r in rows:
@@ -2796,25 +3111,23 @@ def api_stock_trade():
         return jsonify({'error': '数据库连接失败'}), 500
     try:
         with conn.cursor() as cur:
+            _ensure_account_row(cur, account)
             # 锁定账户余额行，避免并发超买
             cur.execute(
                 "SELECT available_yu_e FROM user_account_t WHERE account=%s FOR UPDATE",
                 (account,))
             bal = cur.fetchone()
-            if not bal:
-                conn.rollback()
-                return jsonify({'error': '未找到账户余额记录'}), 400
             available = float(bal['available_yu_e'])
             if trade_type == '买入' and available < amount - 1e-6:
                 conn.rollback()
                 return jsonify({'error': '可用余额不足'}), 400
 
-            # 卖出数量不能超过截至该交易日的持有数量
+            # 卖出数量不能超过截至该交易日的持有数量（仅统计当前账号）
             if trade_type == '卖出':
                 cur.execute(
                     "SELECT COALESCE(SUM(CASE WHEN trade_type='买入' THEN volume "
                     "ELSE -volume END), 0) AS qty FROM user_stock_trade_t "
-                    "WHERE ts_code=%s AND trade_date<=%s", (code, trade_date))
+                    "WHERE account=%s AND ts_code=%s AND trade_date<=%s", (account, code, trade_date))
                 hold = int((cur.fetchone() or {}).get('qty') or 0)
                 if hold < volume:
                     conn.rollback()
@@ -2823,9 +3136,9 @@ def api_stock_trade():
 
             cur.execute(
                 "INSERT INTO user_stock_trade_t "
-                "(ts_code, stock_name, trade_date, price, volume, trade_type) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                (code, name, trade_date, round(price, 3), volume, trade_type))
+                "(account, ts_code, stock_name, trade_date, price, volume, trade_type) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (account, code, name, trade_date, round(price, 3), volume, trade_type))
 
             if trade_type == '买入':
                 available -= amount
@@ -2833,7 +3146,7 @@ def api_stock_trade():
                 available += amount
             available = round(available, 2)
             # 浮动余额 = 可用余额 + 持仓市值（剩余股数 × 最近收盘价）
-            holding = _holding_market_value(cur)
+            holding = _holding_market_value(cur, account)
             float_yu_e = round(available + holding, 2)
             cur.execute(
                 "UPDATE user_account_t SET available_yu_e=%s, float_yu_e=%s WHERE account=%s",
@@ -2858,10 +3171,14 @@ def api_simulated_trades():
       卖出总金额 = Σ(卖出数量 × 卖出价) + 剩余未卖股数 × 最新收盘价
       收益率 = (卖出总金额 - 买入总金额) / 买入总金额 × 100
     """
+    account = session.get('account')
+    if not account:
+        return jsonify({'error': '未登录'}), 401
     agg = query_db(
         "SELECT ts_code, MAX(stock_name) AS stock_name, trade_type, "
         "       SUM(volume) AS vol, SUM(volume * price) AS amt "
-        "FROM user_stock_trade_t GROUP BY ts_code, trade_type")
+        "FROM user_stock_trade_t WHERE account=%s GROUP BY ts_code, trade_type",
+        (account,))
     if agg is None:
         return jsonify({'error': '数据库连接失败'}), 500
 
@@ -2930,6 +3247,9 @@ def api_account_profit_curve():
     查询参数：start / end（YYYY-MM-DD，缺省为最近一年）
     """
     INITIAL = 1000000.0   # 初始本金
+    account = session.get('account')
+    if not account:
+        return jsonify({'error': '未登录'}), 401
 
     def norm_day(v):
         s = str(v)[:10]
@@ -2975,7 +3295,8 @@ def api_account_profit_curve():
 
     trades = query_db(
         "SELECT ts_code, trade_date, price, volume, trade_type "
-        "FROM user_stock_trade_t ORDER BY trade_date, id")
+        "FROM user_stock_trade_t WHERE account=%s ORDER BY trade_date, id",
+        (account,))
     if trades is None:
         return jsonify({'error': '数据库连接失败'}), 500
 
@@ -5035,17 +5356,19 @@ def monitor_page():
 
 @app.route('/api/monitor/rules', methods=['GET'])
 def api_monitor_rules():
-    """返回监控规则列表；可选 ts_code 过滤。is_valid 表示当前日期是否在有效期内。"""
+    """返回监控规则列表（按当前登录账号隔离）；可选 ts_code 过滤。is_valid 表示当前日期是否在有效期内。"""
+    account = (session.get('account') or '').strip()
     code = (request.args.get('ts_code') or '').strip().upper()
     sql = """
         SELECT id, ts_code, stock_name, rule_type, rule_content, rule_params,
                start_date, end_date, created_by, create_time,
                (CURDATE() BETWEEN start_date AND end_date) AS is_valid
         FROM stock_monitor_rule_t
+        WHERE created_by = %s
     """
-    params = []
+    params = [account]
     if code:
-        sql += " WHERE ts_code = %s"
+        sql += " AND ts_code = %s"
         params.append(code)
     sql += " ORDER BY id DESC"
     rows = query_db(sql, tuple(params))
@@ -5101,8 +5424,10 @@ def api_monitor_rule_create():
 def api_monitor_rule_update(rule_id):
     """修改监控规则（规则类型/参数/有效期）。"""
     data = request.get_json(silent=True) or {}
+    account = (session.get('account') or '').strip()
     rows = query_db("SELECT id, rule_type, rule_params, start_date, end_date "
-                    "FROM stock_monitor_rule_t WHERE id = %s", (rule_id,))
+                    "FROM stock_monitor_rule_t WHERE id = %s AND created_by = %s",
+                    (rule_id, account))
     if rows is None:
         return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     if not rows:
@@ -5133,10 +5458,10 @@ def api_monitor_rule_update(rule_id):
                 UPDATE stock_monitor_rule_t
                 SET rule_type = %s, rule_content = %s, rule_params = %s,
                     start_date = %s, end_date = %s
-                WHERE id = %s
+                WHERE id = %s AND created_by = %s
             """, (rule_type, content,
                   json.dumps(params, ensure_ascii=False, separators=(',', ':')),
-                  start_date, end_date, rule_id))
+                  start_date, end_date, rule_id, account))
             conn.commit()
         return jsonify({'ok': True, 'rule_content': content})
     except Exception as e:
@@ -5148,15 +5473,18 @@ def api_monitor_rule_update(rule_id):
 
 @app.route('/api/monitor/rules/<int:rule_id>', methods=['DELETE'])
 def api_monitor_rule_delete(rule_id):
-    """删除监控规则（同时删除该规则的预警日志）。"""
+    """删除监控规则（同时删除该规则的预警日志）。仅允许删除当前账号自己的规则。"""
+    account = (session.get('account') or '').strip()
     conn = get_mysql_connection()
     if not conn:
         return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     try:
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM stock_monitor_rule_t WHERE id = %s", (rule_id,))
+            cur.execute("DELETE FROM stock_monitor_rule_t WHERE id = %s AND created_by = %s",
+                        (rule_id, account))
             deleted = cur.rowcount
-            cur.execute("DELETE FROM stock_monitor_log_t WHERE rule_id = %s", (rule_id,))
+            cur.execute("DELETE FROM stock_monitor_log_t WHERE rule_id = %s AND account = %s",
+                        (rule_id, account))
             conn.commit()
         if not deleted:
             return jsonify({'ok': False, 'error': '规则不存在'}), 404
@@ -5171,6 +5499,7 @@ def api_monitor_rule_delete(rule_id):
 @app.route('/api/monitor/logs')
 def api_monitor_logs():
     """返回有效期内的预警信息列表（stock_monitor_log_t + 规则有效期）。"""
+    account = (session.get('account') or '').strip()
     code = (request.args.get('ts_code') or '').strip().upper()
     sql = """
         SELECT l.id, l.rule_id, l.ts_code, l.stock_name, l.trade_date, l.rule_type,
@@ -5179,8 +5508,9 @@ def api_monitor_logs():
         FROM stock_monitor_log_t l
         JOIN stock_monitor_rule_t r ON r.id = l.rule_id
         WHERE CURDATE() BETWEEN r.start_date AND r.end_date
+          AND l.account = %s
     """
-    params = []
+    params = [account]
     if code:
         sql += " AND l.ts_code = %s"
         params.append(code)
@@ -5209,9 +5539,11 @@ def api_monitor_logs():
 @app.route('/api/monitor/today_count')
 def api_monitor_today_count():
     """返回当天被触发的监控规则条数（去重规则），用于导航栏红色角标。"""
+    account = (session.get('account') or '').strip()
     rows = query_db(
         "SELECT COUNT(DISTINCT rule_id) AS n FROM stock_monitor_log_t "
-        "WHERE trade_date = DATE_FORMAT(CURDATE(), '%%Y%%m%%d')")
+        "WHERE trade_date = DATE_FORMAT(CURDATE(), '%%Y%%m%%d') AND account = %s",
+        (account,))
     if rows is None:
         return jsonify({'ok': False, 'error': '数据库连接失败'}), 500
     return jsonify({'ok': True, 'count': int(rows[0].get('n') or 0)})

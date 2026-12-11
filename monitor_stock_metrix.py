@@ -269,7 +269,8 @@ def main():
             print(f'📅 监控预警扫描交易日：{target}')
 
             cur.execute("""
-                SELECT id, ts_code, stock_name, rule_type, rule_content, rule_params
+                SELECT id, ts_code, stock_name, rule_type, rule_content, rule_params,
+                       COALESCE(created_by, '') AS account
                 FROM stock_monitor_rule_t
                 WHERE start_date <= %s AND end_date >= %s
                 ORDER BY id
@@ -292,10 +293,11 @@ def main():
                     continue
                 cur.execute("""
                     INSERT IGNORE INTO stock_monitor_log_t
-                        (rule_id, ts_code, stock_name, trade_date, rule_type,
+                        (rule_id, account, ts_code, stock_name, trade_date, rule_type,
                          rule_content, trigger_detail)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                """, (rule['id'], rule['ts_code'], rule['stock_name'], target,
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """, (rule['id'], rule.get('account') or '', rule['ts_code'],
+                      rule['stock_name'], target,
                       rule['rule_type'], rule['rule_content'], detail))
                 conn.commit()
                 if cur.rowcount:

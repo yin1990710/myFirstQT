@@ -732,6 +732,7 @@ DROP TABLE IF EXISTS `stock_monitor_log_t`;
 CREATE TABLE `stock_monitor_log_t` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
   `rule_id` bigint NOT NULL COMMENT '关联规则ID(stock_monitor_rule_t.id)',
+  `account` varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '账号(冗余规则创建账号,便于按账号隔离查询)',
   `ts_code` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '股票代码',
   `stock_name` varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '股票名称',
   `trade_date` varchar(8) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '满足预警条件的交易日(YYYYMMDD)',
@@ -743,7 +744,8 @@ CREATE TABLE `stock_monitor_log_t` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_rule_date` (`rule_id`,`trade_date`),
   KEY `idx_trade_date` (`trade_date`),
-  KEY `idx_ts_code` (`ts_code`)
+  KEY `idx_ts_code` (`ts_code`),
+  KEY `idx_account` (`account`)
 ) ENGINE=InnoDB AUTO_INCREMENT=13 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='股票监控预警日志表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -768,7 +770,8 @@ CREATE TABLE `stock_monitor_rule_t` (
   `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
   KEY `idx_ts_code` (`ts_code`),
-  KEY `idx_valid` (`start_date`,`end_date`)
+  KEY `idx_valid` (`start_date`,`end_date`),
+  KEY `idx_created_by` (`created_by`)
 ) ENGINE=InnoDB AUTO_INCREMENT=41 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='股票监控预警规则表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -910,6 +913,11 @@ CREATE TABLE `user_account_t` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
+-- 初始化 admin 账户余额（初始本金 1,000,000；运行时其他账号首次访问会自动创建）
+--
+INSERT INTO `user_account_t` (`account`, `float_yu_e`, `available_yu_e`) VALUES ('admin', 1000000.00, 1000000.00);
+
+--
 -- Table structure for table `user_login_t`
 --
 
@@ -932,6 +940,11 @@ CREATE TABLE `user_login_t` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
+-- 初始化账号 admin / 123（密码按 SHA256 加密存储）
+--
+INSERT INTO `user_login_t` (`account`, `password`, `login_status`) VALUES ('admin', 'a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3', 1);
+
+--
 -- Table structure for table `user_stock_trade_t`
 --
 
@@ -940,6 +953,7 @@ DROP TABLE IF EXISTS `user_stock_trade_t`;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `user_stock_trade_t` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `account` varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '账号',
   `ts_code` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '股票代码',
   `stock_name` varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '股票名称',
   `trade_date` date NOT NULL COMMENT '交易日',
@@ -948,6 +962,7 @@ CREATE TABLE `user_stock_trade_t` (
   `trade_type` varchar(10) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '交易类型：买入/卖出',
   `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_account_code_date` (`account`,`ts_code`,`trade_date`),
   KEY `idx_code_date_type` (`ts_code`,`trade_date`,`trade_type`)
 ) ENGINE=InnoDB AUTO_INCREMENT=44 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户股票买卖记录';
 /*!40101 SET character_set_client = @saved_cs_client */;

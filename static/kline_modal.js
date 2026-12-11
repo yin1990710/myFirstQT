@@ -248,13 +248,17 @@
         if (srLoaded && inst.__setForecastCtx) {
           inst.__setForecastCtx({ code: code, lineApi: state.lineApi });
         }
+        // 点击某日K线：弹出买卖记录卡片。
+        // dataZoom 为 inside 型时，按下后有微小位移即被判为拖拽而吞掉 click，
+        // 导致"点K线经常没反应"；故叠加 bindKlineTap 轻触检测兜底（见下方）。
         inst.on('click', function (p) {
           if (!p || p.componentType !== 'series' || p.seriesType !== 'candlestick') return;
           var r = (inst.__rows || [])[p.dataIndex];
           if (!r) return;
-          openTradeCard(code, d.stock_name || name, inst.__rows || [], p.dataIndex,
-                        p.event && p.event.event);
+          openTradeCardDedup(code, d.stock_name || name, inst.__rows || [], p.dataIndex,
+                             p.event && p.event.event);
         });
+        bindKlineTap(inst, code, d.stock_name || name);
       }
       refreshTradeMarks(code);   // 在K线上标注已有的买(B)/卖(S)记录
       reapplyIndexes();   // 恢复已开启的指数 MA5 叠加
@@ -304,6 +308,53 @@
 
   // ---- 点击K线：买入/卖出记录浮层 ----
   var tradeCard = null, tradeCtx = null;
+
+  // 打开交易框的去重：稳定点击时 chart.on('click') 与下方轻触兜底可能接连触发，
+  // 用时间戳防止短时间内重复打开/重复拉取。
+  var _lastTradeOpen = 0;
+  function openTradeCardDedup(code, name, rows, index, ev) {
+    var now = Date.now();
+    if (now - _lastTradeOpen < 250) return;
+    _lastTradeOpen = now;
+    openTradeCard(code, name, rows, index, ev);
+  }
+
+  // 轻触检测兜底：dataZoom(inside) 会把"按下后有微小位移"判为拖拽而吞掉 click，
+  // 这里在 zrender 层用 mousedown/mouseup 判断：位移 ≤6px 且时长 ≤800ms 视为点击，
+  // 再用 convertFromPixel 反查 K 线索引。稳定点击仍由 chart.on('click') 优先处理，
+  // 此处延迟一帧检测去重，避免重复打开；真正的拖拽缩放/画线（位移大）不会触发。
+  function bindKlineTap(inst, code, name) {
+    if (!inst || typeof inst.getZr !== 'function' ||
+        typeof inst.convertFromPixel !== 'function') return;
+    var zr = inst.getZr();
+    var sx = 0, sy = 0, st = 0, pressing = false;
+    zr.on('mousedown', function (e) {
+      if (e.which && e.which !== 1) return;
+      sx = e.offsetX; sy = e.offsetY; st = Date.now(); pressing = true;
+    });
+    zr.on('mouseup', function (e) {
+      if (!pressing) return;
+      pressing = false;
+      if (e.which && e.which !== 1) return;
+      var dx = e.offsetX - sx, dy = e.offsetY - sy;
+      if (dx * dx + dy * dy > 36) return;       // 位移 >6px：视为拖拽缩放/画线
+      if (Date.now() - st > 800) return;         // 长按：不当作点击
+      var idx;
+      try { idx = inst.convertFromPixel({ xAxisIndex: 0 }, e.offsetX); }
+      catch (err) { return; }
+      if (idx == null || !isFinite(idx)) return;
+      idx = Math.round(idx);
+      var rows = inst.__rows || [];
+      if (idx < 0 || idx >= rows.length || !rows[idx]) return;
+      var nativeEv = e.event;
+      setTimeout(function () {
+        // 给一帧时间让 chart.on('click') 先处理；若它已打开则跳过
+        if (Date.now() - _lastTradeOpen > 60) {
+          openTradeCardDedup(code, name, rows, idx, nativeEv);
+        }
+      }, 0);
+    });
+  }
 
   function ensureTradeCard() {
     if (tradeCard) return tradeCard;
