@@ -33,6 +33,7 @@
     '        <button class="kline-modal-sr" type="button" data-trend-add="1" title="新增趋势线">+趋势</button>' +
     '        <button class="kline-modal-sr" type="button" data-forecast-add="1" title="预测未来走势画线">+画预测线</button>' +
     '        <button class="kline-modal-sr" type="button" data-slope-tool="1" title="均线斜率测量">+测斜率</button>' +
+    '        <button class="kline-modal-sr kline-idx-btn" type="button" data-zhongshu-toggle="1" title="显示/隐藏 MA5 连续5日波动≤2% 的中枢区域">+中枢框</button>' +
     '        <button class="kline-modal-fs" type="button" title="全屏">⛶</button>' +
     '        <button class="kline-modal-close" type="button" data-close-kline title="关闭">×</button>' +
     '      </div>' +
@@ -295,6 +296,9 @@
     // 新图表按全局开关状态初始化【策略命中】按钮（默认为显示）
     if (stgBtnEl) stgBtnEl.classList.toggle('active',
       !!(window.KlineChart && KlineChart.isStrategyOn && KlineChart.isStrategyOn()));
+    // 新图表默认不展示中枢（实时计算，不记忆状态）
+    var zsBtnEl = q('[data-zhongshu-toggle]');
+    if (zsBtnEl) zsBtnEl.classList.remove('active');
     await load(code, name);
   }
 
@@ -635,6 +639,16 @@
         if (stc && stc.__setStrategyMarks) {
           stc.__setStrategyMarks(!stc.__strategyOn);
           stgBtn.classList.toggle('active', !!stc.__strategyOn);
+        }
+        return;
+      }
+      // 中枢区域显隐：点击展示识别到的中枢，再次点击删除（实时计算，不入库）
+      var zsBtn = e.target.closest('[data-zhongshu-toggle]');
+      if (zsBtn) {
+        var zc = body && body._echart;
+        if (zc && zc.__setZhongshu) {
+          zc.__setZhongshu(!zc.__zhongshuOn);
+          zsBtn.classList.toggle('active', !!zc.__zhongshuOn);
         }
         return;
       }

@@ -950,6 +950,65 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
   const ma5 = calcMA(5), ma30 = calcMA(30);
   const boll = computeBoll(candle, 20, 2);   // BOLL(20,2)
   let bollOn = false;                        // 是否处于 BOLL 展示模式
+
+  // ---- 中枢区域：MA5 连续 5 个交易日波动幅度 ≤ 2% 视为一个中枢（实时计算，不落库）----
+  // 波动幅度 = (窗口内 MA5 最大值 - 最小值) / 最小值 × 100
+  function computeZhongshuZones() {
+    const zones = [];
+    const n = ma5.length;
+    if (n < 5) return zones;
+    // 每个交易日是否被某个满足条件的 5 日窗口覆盖；覆盖到的连续区间合并为一个中枢
+    const cover = new Array(n).fill(false);
+    for (let i = 0; i + 4 < n; i++) {
+      let mn = Infinity, mx = -Infinity, valid = true;
+      for (let j = i; j <= i + 4; j++) {
+        const v = ma5[j];
+        if (v == null || !isFinite(v)) { valid = false; break; }
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+      }
+      if (!valid || mn <= 0) continue;
+      if ((mx - mn) / mn * 100 <= 2) {
+        for (let j = i; j <= i + 4; j++) cover[j] = true;
+      }
+    }
+    let s = -1;
+    for (let i = 0; i < n; i++) {
+      if (cover[i] && s < 0) s = i;
+      if (s >= 0 && (!cover[i] || i === n - 1)) {
+        const e = cover[i] ? i : i - 1;
+        let lo = Infinity, hi = -Infinity;
+        for (let k = s; k <= e; k++) {
+          const r = rows[k];
+          if (!r || !r.ohlc) continue;
+          const h = r.ohlc[3], l = r.ohlc[2];   // ohlc = [开, 收, 最低, 最高]
+          if (h != null && isFinite(h) && h > hi) hi = h;
+          if (l != null && isFinite(l) && l < lo) lo = l;
+        }
+        if (isFinite(lo) && isFinite(hi) && hi > lo) {
+          zones.push({ sIdx: s, eIdx: e, low: lo, high: hi });
+        }
+        s = -1;
+      }
+    }
+    return zones;
+  }
+  const zhongshuZones = computeZhongshuZones();
+  function buildZhongshuMarkArea() {
+    return zhongshuZones.map(function (z) {
+      // 左右各外扩到相邻交易日，使中枢框完整覆盖区间内的K线
+      const x0 = z.sIdx > 0 ? dates[z.sIdx - 1] : dates[z.sIdx];
+      const x1 = z.eIdx < dates.length - 1 ? dates[z.eIdx + 1] : dates[z.eIdx];
+      return [
+        { coord: [x0, z.high],
+          itemStyle: { color: 'rgba(45, 212, 191, 0.12)',
+                       borderColor: '#2dd4bf', borderWidth: 1, borderType: 'dashed' },
+          label: { show: true, position: 'insideTop', color: '#5eead4',
+                   fontSize: 10, formatter: '中枢' } },
+        { coord: [x1, z.low] }
+      ];
+    });
+  }
   // 是否显示策略命中标识（顶部【策略命中】全局开关控制）
   let strategyOn = readStrategyOn();
   // 只保留 120 日窗口内的策略选中标记
@@ -1292,6 +1351,22 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     }
   }
   window.addEventListener('kline-strategy-toggle', onGlobalStrategyToggle);
+
+  // 中枢区域显隐（顶部【+中枢框】开关；实时计算，不入库）
+  chart.__zhongshuOn = false;
+  chart.__setZhongshu = function (on) {
+    if (chart.isDisposed && chart.isDisposed()) return;
+    chart.__zhongshuOn = !!on;
+    // 用 replaceMerge 整体替换 series，确保隐藏时旧框被彻底移除（与 markLine 删除同理）
+    var opt = chart.getOption();
+    var series = (opt.series || []).map(function (s, i) {
+      if (i !== 0) return s;
+      var ns = Object.assign({}, s);
+      ns.markArea = { silent: true, data: chart.__zhongshuOn ? buildZhongshuMarkArea() : [] };
+      return ns;
+    });
+    chart.setOption({ series: series }, { replaceMerge: ['series'] });
+  };
 
   // 买卖标记：买入日 K 线上方显示 B，卖出日显示 S
   chart.__setTradeMarks = function (records) {

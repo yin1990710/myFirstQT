@@ -1941,47 +1941,28 @@ def api_cron_tasks():
 
 
 
-# ---- 例行任务定时执行时间（macOS launchd: com.luckboy.dailystocktasks） ----
-DAILY_TASK_PLIST = os.path.expanduser('~/Library/LaunchAgents/com.luckboy.dailystocktasks.plist')
-
-
-def _load_daily_plist():
-    """读取 launchd 定时任务配置，返回 (plist 字典, StartCalendarInterval 列表)。"""
-    import plistlib
-    with open(DAILY_TASK_PLIST, 'rb') as f:
-        data = plistlib.load(f)
-    entries = data.get('StartCalendarInterval') or []
-    if isinstance(entries, dict):
-        entries = [entries]
-    return data, entries
+# ---- 例行任务定时执行时间（跨平台：macOS launchd / Linux crontab / Windows schtasks） ----
+import module_cron_schedule
 
 
 @app.route('/api/cron_schedule', methods=['GET', 'POST'])
 def api_cron_schedule():
     """读取/修改例行任务的定时执行时间（只改小时与分钟，周一至周五保持不变）。
 
-    GET  返回当前生效的 hour / minute / weekdays；
-    POST {"hour": 9, "minute": 30} 写回 launchd plist 并重新加载，立即生效。
+    GET  返回当前生效的 hour / minute / weekdays / platform；
+    POST {"hour": 9, "minute": 30} 按当前平台写回调度配置并重载，立即生效。
+    平台由 module_cron_schedule 自动识别：
+      macOS -> launchd plist；Linux -> crontab；Windows -> schtasks。
     """
-    import plistlib
-    if not os.path.exists(DAILY_TASK_PLIST):
-        return jsonify({'error': '未找到定时任务配置：' + DAILY_TASK_PLIST}), 404
-    try:
-        data, entries = _load_daily_plist()
-    except Exception as e:
-        return jsonify({'error': '读取定时任务配置失败：%s' % e}), 500
-    if not entries:
-        return jsonify({'error': '定时任务配置缺少 StartCalendarInterval'}), 500
-
     if request.method == 'GET':
-        e = entries[0]
-        return jsonify({
-            'ok': True,
-            'hour': int(e.get('Hour', 0)),
-            'minute': int(e.get('Minute', 0)),
-            'weekdays': [int(x.get('Weekday')) for x in entries if x.get('Weekday') is not None],
-            'label': data.get('Label') or 'com.luckboy.dailystocktasks',
-        })
+        try:
+            info = module_cron_schedule.read_schedule()
+        except FileNotFoundError as e:
+            return jsonify({'error': str(e)}), 404
+        except Exception as e:
+            return jsonify({'error': '读取定时任务配置失败：%s' % e}), 500
+        info['ok'] = True
+        return jsonify(info)
 
     payload = request.get_json(silent=True) or {}
     try:
@@ -1994,29 +1975,14 @@ def api_cron_schedule():
     if not 0 <= minute <= 59:
         return jsonify({'error': '分钟需在 0-59 之间'}), 400
 
-    for e in entries:
-        e['Hour'] = hour
-        e['Minute'] = minute
-    data['StartCalendarInterval'] = entries
     try:
-        tmp = DAILY_TASK_PLIST + '.tmp'
-        with open(tmp, 'wb') as f:
-            plistlib.dump(data, f)
-        os.replace(tmp, DAILY_TASK_PLIST)
+        reload_ok, platform = module_cron_schedule.write_schedule(hour, minute)
+    except FileNotFoundError as e:
+        return jsonify({'error': str(e)}), 404
     except Exception as e:
         return jsonify({'error': '写入定时任务配置失败：%s' % e}), 500
-
-    # 重新加载 launchd 任务，让新时间立即生效（unload 失败可忽略：可能原本未加载）
-    reload_ok = True
-    try:
-        subprocess.run(['launchctl', 'unload', DAILY_TASK_PLIST],
-                       capture_output=True, timeout=10)
-        r = subprocess.run(['launchctl', 'load', DAILY_TASK_PLIST],
-                           capture_output=True, timeout=10)
-        reload_ok = (r.returncode == 0)
-    except Exception:
-        reload_ok = False
-    return jsonify({'ok': True, 'hour': hour, 'minute': minute, 'reload': reload_ok})
+    return jsonify({'ok': True, 'hour': hour, 'minute': minute,
+                    'reload': reload_ok, 'platform': platform})
 
 
 @app.route('/api/cron_run', methods=['POST'])

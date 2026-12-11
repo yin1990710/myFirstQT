@@ -263,6 +263,7 @@
         <button class="kline-modal-sr" type="button" data-trend-add="1" title="新增趋势线">+趋势</button>
         <button class="kline-modal-sr" type="button" id="forecastToolBtn" title="预测未来走势画线">+画预测线</button>
         <button class="kline-modal-sr" type="button" id="slopeToolBtn" title="均线斜率测量">+测斜率</button>
+        <button class="kline-modal-sr kline-idx-btn" type="button" id="zhongshuToggleBtn" title="显示/隐藏 MA5 连续5日波动≤2% 的中枢区域">+中枢框</button>
         <button class="kline-modal-fs" type="button" title="全屏">⛶</button>
         <button class="kline-modal-close" type="button" data-close-kline title="关闭">×</button>
       </div>
@@ -636,6 +637,9 @@ function closeKlineModal(){
   klineModalBody.style.transformOrigin = '';
   var __fsb = document.querySelector('.kline-modal-fs');
   if (__fsb) { __fsb.textContent = '⛶'; __fsb.title = '全屏'; }
+  // 新图表默认不展示中枢（实时计算，不记忆状态）
+  var __zsb = document.getElementById('zhongshuToggleBtn');
+  if (__zsb) __zsb.classList.remove('active');
   if (_klineModalCode && _klineCharts[_klineModalCode]) {
     _klineCharts[_klineModalCode].dispose();
     delete _klineCharts[_klineModalCode];
@@ -980,6 +984,15 @@ doQuery();
     }
     if (e.target.closest('#forecastToolBtn')) {
       if (inst && inst.__forecastBegin) inst.__forecastBegin();
+      return;
+    }
+    // 中枢区域显隐：点击展示识别到的中枢，再次点击删除（实时计算，不入库）
+    var zsBtn = e.target.closest('#zhongshuToggleBtn');
+    if (zsBtn) {
+      if (inst && inst.__setZhongshu) {
+        inst.__setZhongshu(!inst.__zhongshuOn);
+        zsBtn.classList.toggle('active', !!inst.__zhongshuOn);
+      }
       return;
     }
     var btn = e.target.closest('[data-sr-add]');
