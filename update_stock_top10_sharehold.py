@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-获取 A 股十大股东 / 十大流通股东数据并写入 stock_holders_t。
+获取 A 股十大股东 / 十大流通股东数据并写入 stock_top10_sharehold_t。
 
 数据来源（Tushare）:
   - 十大流通股东: https://tushare.pro/document/2?doc_id=62  top10_floatholders
   - 十大股东:     https://tushare.pro/document/2?doc_id=61  top10_holders
 
-两类数据共用 stock_holders_t，通过 holder_scope 区分：
+两类数据共用 stock_top10_sharehold_t，通过 holder_scope 区分：
   - holder_scope='float'：十大流通股东
   - holder_scope='total'：十大股东
 
 用法:
-  python update_stock_holders.py                    # 最新报告期，两类股东都拉取
-  python update_stock_holders.py --scope float      # 仅十大流通股东
-  python update_stock_holders.py --scope total      # 仅十大股东
-  python update_stock_holders.py --period 20260630
-  python update_stock_holders.py --periods 4        # 回补最近 4 个报告期
+  python update_stock_top10_sharehold.py                    # 最新报告期，两类股东都拉取
+  python update_stock_top10_sharehold.py --scope float      # 仅十大流通股东
+  python update_stock_top10_sharehold.py --scope total      # 仅十大股东
+  python update_stock_top10_sharehold.py --period 20260630
+  python update_stock_top10_sharehold.py --periods 4        # 回补最近 4 个报告期
 """
 
 import argparse
@@ -40,7 +40,7 @@ SCOPE_NAMES = {SCOPE_FLOAT: '十大流通股东', SCOPE_TOTAL: '十大股东'}
 API_BY_SCOPE = {SCOPE_FLOAT: 'top10_floatholders', SCOPE_TOTAL: 'top10_holders'}
 
 CREATE_SQL = """
-CREATE TABLE IF NOT EXISTS stock_holders_t (
+CREATE TABLE IF NOT EXISTS stock_top10_sharehold_t (
     ts_code VARCHAR(12) NOT NULL COMMENT '股票代码',
     ann_date VARCHAR(8) DEFAULT NULL COMMENT '公告日期',
     end_date VARCHAR(8) NOT NULL COMMENT '报告期',
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS stock_holders_t (
 """
 
 INSERT_SQL = """
-REPLACE INTO stock_holders_t (
+REPLACE INTO stock_top10_sharehold_t (
     ts_code, ann_date, end_date, holder_scope, holder_name, hold_amount,
     hold_ratio, hold_float_ratio, hold_change, holder_type
 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
@@ -95,7 +95,7 @@ def recent_periods(n):
 def _primary_key_columns(cur):
     cur.execute(
         "SELECT column_name FROM information_schema.statistics "
-        "WHERE table_schema=DATABASE() AND table_name='stock_holders_t' "
+        "WHERE table_schema=DATABASE() AND table_name='stock_top10_sharehold_t' "
         "AND index_name='PRIMARY' ORDER BY seq_in_index")
     return [str(next(iter(r.values()))).lower() for r in cur.fetchall()]
 
@@ -104,24 +104,24 @@ def ensure_table(conn):
     """建表；老表自动补 holder_scope 列并升级主键（保留已有流通股东数据）。"""
     with conn.cursor() as cur:
         cur.execute(CREATE_SQL)
-        cur.execute("SHOW COLUMNS FROM stock_holders_t LIKE 'holder_scope'")
+        cur.execute("SHOW COLUMNS FROM stock_top10_sharehold_t LIKE 'holder_scope'")
         if not cur.fetchone():
             cur.execute(
-                "ALTER TABLE stock_holders_t ADD COLUMN holder_scope VARCHAR(10) "
+                "ALTER TABLE stock_top10_sharehold_t ADD COLUMN holder_scope VARCHAR(10) "
                 "NOT NULL DEFAULT 'float' COMMENT '股东口径: total=十大股东, float=十大流通股东' "
                 "AFTER end_date")
             print("✅ 已新增字段 holder_scope")
         expected = ['ts_code', 'end_date', 'holder_scope', 'holder_name']
         if _primary_key_columns(cur) != expected:
             cur.execute(
-                "ALTER TABLE stock_holders_t DROP PRIMARY KEY, "
+                "ALTER TABLE stock_top10_sharehold_t DROP PRIMARY KEY, "
                 "ADD PRIMARY KEY (ts_code, end_date, holder_scope, holder_name)")
             print("✅ 已升级主键为 (ts_code, end_date, holder_scope, holder_name)")
-        cur.execute("SHOW INDEX FROM stock_holders_t WHERE Key_name='idx_scope'")
+        cur.execute("SHOW INDEX FROM stock_top10_sharehold_t WHERE Key_name='idx_scope'")
         if not cur.fetchall():
-            cur.execute("ALTER TABLE stock_holders_t ADD KEY idx_scope (holder_scope)")
+            cur.execute("ALTER TABLE stock_top10_sharehold_t ADD KEY idx_scope (holder_scope)")
     conn.commit()
-    print('✅ 表 stock_holders_t 已就绪')
+    print('✅ 表 stock_top10_sharehold_t 已就绪')
 
 
 def _num(v):
@@ -193,7 +193,7 @@ def sync_period(conn, pro, period, scope, page_size, max_pages=0):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='获取十大股东/十大流通股东并写入 stock_holders_t')
+    parser = argparse.ArgumentParser(description='获取十大股东/十大流通股东并写入 stock_top10_sharehold_t')
     parser.add_argument('--period', help='指定报告期 YYYYMMDD')
     parser.add_argument('--periods', type=int, default=1, help='回补最近 N 个报告期（默认 1）')
     parser.add_argument('--scope', choices=['both', SCOPE_FLOAT, SCOPE_TOTAL],

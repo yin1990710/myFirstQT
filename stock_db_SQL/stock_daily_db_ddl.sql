@@ -584,13 +584,13 @@ CREATE TABLE `stock_dfcf_industry_t` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
--- Table structure for table `stock_holders_t`
+-- Table structure for table `stock_top10_sharehold_t`
 --
 
-DROP TABLE IF EXISTS `stock_holders_t`;
+DROP TABLE IF EXISTS `stock_top10_sharehold_t`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `stock_holders_t` (
+CREATE TABLE `stock_top10_sharehold_t` (
   `ts_code` varchar(12) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '股票代码',
   `ann_date` varchar(8) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '公告日期',
   `end_date` varchar(8) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '报告期',
@@ -983,6 +983,25 @@ CREATE TABLE `stock_vol_price_feature_t` (
   PRIMARY KEY (`ts_code`,`trade_date`),
   KEY `idx_trade_date` (`trade_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='个股量价趋势特征日表';
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `stock_sharehold_num_t`
+--
+
+DROP TABLE IF EXISTS `stock_sharehold_num_t`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `stock_sharehold_num_t` (
+  `ts_code` varchar(20) NOT NULL COMMENT '股票代码',
+  `ann_date` varchar(8) DEFAULT NULL COMMENT '公告日期',
+  `end_date` varchar(8) NOT NULL COMMENT '报告期/统计截止日',
+  `holder_num` bigint DEFAULT NULL COMMENT '股东人数',
+  `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '数据更新时间',
+  PRIMARY KEY (`ts_code`,`end_date`),
+  KEY `idx_end_date` (`end_date`),
+  KEY `idx_ts_code` (`ts_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='股东人数';
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 

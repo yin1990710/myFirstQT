@@ -928,8 +928,8 @@ def api_stock_list():
     # 最新报告期十大股东/十大流通股东中是否有社保基金持股（供前端筛选）
     try:
         ss_rows = query_db("""
-            SELECT DISTINCT h.ts_code FROM stock_holders_t h
-            JOIN (SELECT ts_code, MAX(end_date) AS md FROM stock_holders_t GROUP BY ts_code) m
+            SELECT DISTINCT h.ts_code FROM stock_top10_sharehold_t h
+            JOIN (SELECT ts_code, MAX(end_date) AS md FROM stock_top10_sharehold_t GROUP BY ts_code) m
               ON m.ts_code = h.ts_code AND m.md = h.end_date
             WHERE h.holder_type LIKE '%%社保%%' OR h.holder_name LIKE '%%社保%%'
         """) or []
@@ -3875,6 +3875,16 @@ def api_kline():
             'circ_mv_yi': round(b['circ_mv'] / 10000, 2) if b['circ_mv'] is not None else None,
             'pe_ttm': b['pe_ttm'],
         }
+    # 最新股东人数（K线左上角指标行，紧跟总市值展示）
+    hn_rows = query_db(
+        "SELECT holder_num FROM stock_sharehold_num_t "
+        "WHERE ts_code = %s AND holder_num IS NOT NULL "
+        "ORDER BY end_date DESC LIMIT 1", (code,))
+    holder_num = int(hn_rows[0]['holder_num']) if hn_rows else None
+    if basic is None and holder_num is not None:
+        basic = {}
+    if basic is not None:
+        basic['holder_num'] = holder_num
     # 所属行业/板块（东方财富行业板块，供K线标题悬浮卡片展示）
     # 一只股票通常归属多个板块，取前 10 个（至少 5 个，数据不足时返回实际数量）
     ind_rows = query_db(
@@ -3886,9 +3896,9 @@ def api_kline():
     holder_tags = []
     try:
         holder_rows = query_db("""
-            SELECT 1 AS n FROM stock_holders_t
+            SELECT 1 AS n FROM stock_top10_sharehold_t
             WHERE ts_code = %s
-              AND end_date = (SELECT MAX(end_date) FROM stock_holders_t WHERE ts_code = %s)
+              AND end_date = (SELECT MAX(end_date) FROM stock_top10_sharehold_t WHERE ts_code = %s)
               AND (holder_type LIKE '%%社保%%' OR holder_name LIKE '%%社保%%')
             LIMIT 1
         """, (code, code))

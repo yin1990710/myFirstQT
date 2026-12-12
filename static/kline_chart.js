@@ -1038,12 +1038,16 @@ function renderInlineChart(container, klines, vols, amounts, marks, code, stockN
     });
   })();
 
-  // 左上角基础指标：总市值 / TTM PE（stock_daily_basic_info_t）
+  // 左上角基础指标：总市值 / 股东人数 / TTM PE
   const basicTxt = (function () {
     const b = basic || {};
     const mv = (b.total_mv_yi != null) ? Number(b.total_mv_yi).toFixed(2) + '亿元' : '—';
     const pe = (b.pe_ttm != null && isFinite(b.pe_ttm)) ? Number(b.pe_ttm).toFixed(2) : '—';
-    return '总市值 ' + mv + '　TTM PE ' + pe;
+    const hn = (b.holder_num != null && isFinite(b.holder_num))
+      ? (Number(b.holder_num) >= 10000 ? (Number(b.holder_num) / 10000).toFixed(2) + '万'
+                                       : String(Number(b.holder_num)))
+      : '—';
+    return '总市值 ' + mv + '　股东人数 ' + hn + '　TTM PE ' + pe;
   })();
 
   // 区间高低点之间的涨跌幅（按两个标签当前所在交易日的先后顺序计算方向）
