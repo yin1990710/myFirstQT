@@ -15,8 +15,8 @@ INSTALL_DIR="${INSTALL_DIR:-/c/${APP_NAME}}"   # Git Bash 路径，对应 C:\myF
 APP_PORT="${APP_PORT:-5000}"
 MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-12345678}"
 MYSQL_DB_NAME="stock_daily_db"
-DAILY_TIME="17:00"                             # 每个工作日执行时间
-BACKFILL_DAYS="${BACKFILL_DAYS:-300}"          # 首次部署回补历史天数(<=0 跳过)
+DAILY_TIME="18:00"                             # 每个工作日执行时间
+BACKFILL_DAYS="${BACKFILL_DAYS:-200}"          # 首次部署回补历史天数(<=0 跳过)
 PIP_MIRROR="${PIP_MIRROR:-}"
 TASK_APP="myFirstQT-app"
 TASK_DAILY="myFirstQT-daily"

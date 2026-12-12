@@ -3175,28 +3175,34 @@ def api_simulated_trades():
     if not account:
         return jsonify({'error': '未登录'}), 401
     agg = query_db(
-        "SELECT ts_code, MAX(stock_name) AS stock_name, trade_type, "
-        "       SUM(volume) AS vol, SUM(volume * price) AS amt "
-        "FROM user_stock_trade_t WHERE account=%s GROUP BY ts_code, trade_type",
+        "SELECT ts_code, MAX(stock_name) AS stock_name, "
+        "       SUM(CASE WHEN trade_type='买入' THEN volume ELSE 0 END) AS buy_vol, "
+        "       SUM(CASE WHEN trade_type='买入' THEN volume*price ELSE 0 END) AS buy_amt, "
+        "       SUM(CASE WHEN trade_type='卖出' THEN volume ELSE 0 END) AS sell_vol, "
+        "       SUM(CASE WHEN trade_type='卖出' THEN volume*price ELSE 0 END) AS sell_amt, "
+        "       MIN(CASE WHEN trade_type='买入' THEN trade_date END) AS first_buy_date, "
+        "       MAX(CASE WHEN trade_type='卖出' THEN trade_date END) AS last_sell_date "
+        "FROM user_stock_trade_t WHERE account=%s GROUP BY ts_code",
         (account,))
     if agg is None:
         return jsonify({'error': '数据库连接失败'}), 500
 
+    def _day8(v):
+        """统一转成 YYYYMMDD 字符串（兼容 DATE / VARCHAR 存储）。"""
+        s = str(v or '').replace('-', '')
+        return s if len(s) == 8 else None
+
     stats = {}
     for r in agg:
-        s = stats.setdefault(r['ts_code'], {
+        stats[r['ts_code']] = {
             'ts_code': r['ts_code'], 'stock_name': r['stock_name'] or '',
-            'buy_volume': 0, 'buy_amount': 0.0,
-            'sell_volume': 0, 'sell_amount': 0.0,
-        })
-        if r['stock_name'] and not s['stock_name']:
-            s['stock_name'] = r['stock_name']
-        if r['trade_type'] == '买入':
-            s['buy_volume'] += int(r['vol'] or 0)
-            s['buy_amount'] += float(r['amt'] or 0)
-        elif r['trade_type'] == '卖出':
-            s['sell_volume'] += int(r['vol'] or 0)
-            s['sell_amount'] += float(r['amt'] or 0)
+            'buy_volume': int(r['buy_vol'] or 0),
+            'buy_amount': float(r['buy_amt'] or 0),
+            'sell_volume': int(r['sell_vol'] or 0),
+            'sell_amount': float(r['sell_amt'] or 0),
+            'first_buy_date': _day8(r['first_buy_date']),
+            'last_sell_date': _day8(r['last_sell_date']),
+        }
 
     rows = []
     for code, s in stats.items():
@@ -3220,6 +3226,22 @@ def api_simulated_trades():
             sell_amt = s['sell_amount'] + holding_value
         profit_amt = (sell_amt - s['buy_amount']) if sell_amt is not None else None
         profit_pct = (profit_amt / s['buy_amount'] * 100) if profit_amt is not None else None
+        # 持股天数（自然日）：持仓中 → 最近交易日 − 首次买入日；已卖出 → 最后卖出日 − 首次买入日
+        latest_date8 = _day8(latest_date)
+        hold_days = None
+        if s['first_buy_date']:
+            try:
+                fb = datetime.strptime(s['first_buy_date'], '%Y%m%d').date()
+            except ValueError:
+                fb = None
+            end_s = s['last_sell_date'] if (holding_qty <= 0 and s['last_sell_date']) else latest_date8
+            if fb and end_s:
+                try:
+                    ed = datetime.strptime(end_s, '%Y%m%d').date()
+                    if ed >= fb:
+                        hold_days = (ed - fb).days
+                except ValueError:
+                    pass
         rows.append({
             'ts_code': code,
             'stock_name': s['stock_name'],
@@ -3230,7 +3252,10 @@ def api_simulated_trades():
             'holding_volume': holding_qty,
             'holding_value': round(holding_value, 2) if holding_value is not None else None,
             'latest_close': latest_close,
-            'latest_date': str(latest_date).replace('-', '') if latest_date else None,
+            'latest_date': latest_date8,
+            'first_buy_date': s['first_buy_date'],
+            'last_sell_date': s['last_sell_date'],
+            'hold_days': hold_days,
             'profit_amount': round(profit_amt, 2) if profit_amt is not None else None,
             'profit_pct': round(profit_pct, 2) if profit_pct is not None else None,
         })

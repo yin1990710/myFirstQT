@@ -56,13 +56,14 @@
   .notice.warn { display: block; background: #fff6e8; color: #9a6404; border: 1px solid #f5d59a; }
   .notice.err { display: block; background: #fdecec; color: #b02a2a; border: 1px solid #f3bcbc; }
 
-  .cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-top: 18px; }
-  @media (max-width: 900px) { .cards { grid-template-columns: repeat(2, 1fr); } }
+  .cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-top: 18px; }
+  @media (max-width: 760px) { .cards { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 520px) { .cards { grid-template-columns: repeat(2, 1fr); } }
   .kpi { background: #fff; border-radius: 10px; box-shadow: 0 1px 4px rgba(16,42,72,.08);
-         padding: 14px 16px; }
-  .kpi .label { font-size: 12.5px; color: #6b7684; }
-  .kpi .value { font-size: 24px; font-weight: 700; margin-top: 4px; }
-  .kpi .sub { font-size: 12px; color: #8a94a3; margin-top:2px; }
+         padding: 10px 12px; }
+  .kpi .label { font-size: 12px; color: #6b7684; }
+  .kpi .value { font-size: 20px; font-weight: 700; margin-top: 4px; }
+  .kpi .sub { font-size: 11.5px; color: #8a94a3; margin-top:2px; }
   .v-blue { color: #1a73e8; } .v-green { color: #159947; }
   .v-red { color: #d83a3a; } .v-gray { color: #6b7684; }
 

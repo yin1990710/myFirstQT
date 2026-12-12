@@ -830,6 +830,7 @@ function renderTrades() {
         (t.profit_amount >= 0 ? '+' : '') + fmtMoney(t.profit_amount)) + '</td>' +
       '<td class="' + cls + '">' + (t.profit_pct == null ? '—' :
         (t.profit_pct >= 0 ? '+' : '') + t.profit_pct.toFixed(2) + '%') + '</td>' +
+      '<td>' + (t.hold_days == null ? '—' : t.hold_days) + '</td>' +
       '</tr>';
     return h;
   }
@@ -845,6 +846,7 @@ function renderTrades() {
       (withHolding ? '<th>最新收盘</th><th>持仓股数</th><th>持仓市值</th>' : '') +
       '<th class="sortable" onclick="sortTrades(\'profit_amount\')">收益额' + arrow('profit_amount') + '</th>' +
       '<th class="sortable" onclick="sortTrades(\'profit_pct\')">收益率' + arrow('profit_pct') + '</th>' +
+      '<th class="sortable" onclick="sortTrades(\'hold_days\')">持股天数' + arrow('hold_days') + '</th>' +
       '</tr></thead><tbody>';
     rows.forEach(t => { h += rowHtml(t, withHolding); });
     return h + '</tbody></table>';
