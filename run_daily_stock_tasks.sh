@@ -182,8 +182,6 @@ else
     exit 1
 fi
 
-log "========== 第二批任务：选股策略 =========="
-
 # 步骤17：十大股东/十大流通股东数据更新
 log "[步骤17/33] 开始执行 十大股东/十大流通股东数据 (update_stock_holders.py)..."
 if ${VENV_PYTHON} update_stock_holders.py >> "${LOG_DIR}/update_stock_holders_${DATE}.log" 2>&1; then
@@ -193,143 +191,8 @@ else
     exit 1
 fi
 
-
-# 步骤18：近120日区间突破策略
-log "[步骤18/33] 开始执行 近120日区间突破策略 (select_newhigh_in_120d.py)..."
-if ${VENV_PYTHON} select_newhigh_in_120d.py >> "${LOG_DIR}/select_newhigh_in_120d_${DATE}.log" 2>&1; then
-    log "[步骤18/33] ✅ 近120日区间突破策略 (select_newhigh_in_120d.py) 执行成功"
-else
-    log "[步骤18/33] ❌ 近120日区间突破策略 (select_newhigh_in_120d.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤19：当日涨停股票策略
-log "[步骤19/33] 开始执行 当日涨停股票策略 (select_limitup_1d.py)..."
-if ${VENV_PYTHON} select_limitup_1d.py >> "${LOG_DIR}/select_limitup_1d_${DATE}.log" 2>&1; then
-    log "[步骤19/33] ✅ 当日涨停股票策略 (select_limitup_1d.py) 执行成功"
-else
-    log "[步骤19/33] ❌ 当日涨停股票策略 (select_limitup_1d.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤20：二浪日线选股策略
-log "[步骤20/33] 开始执行 二浪日线选股策略 (select_2wave_daily.py)..."
-if ${VENV_PYTHON} select_2wave_daily.py >> "${LOG_DIR}/select_2wave_daily_${DATE}.log" 2>&1; then
-    log "[步骤20/33] ✅ 二浪日线选股策略 (select_2wave_daily.py) 执行成功"
-else
-    log "[步骤20/33] ❌ 二浪日线选股策略 (select_2wave_daily.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤21：底部反弹选股策略
-log "[步骤21/33] 开始执行 底部反弹选股策略 (select_bottom_bounce.py)..."
-if ${VENV_PYTHON} select_bottom_bounce.py >> "${LOG_DIR}/select_bottom_bounce_${DATE}.log" 2>&1; then
-    log "[步骤21/33] ✅ 底部反弹选股策略 (select_bottom_bounce.py) 执行成功"
-else
-    log "[步骤21/33] ❌ 底部反弹选股策略 (select_bottom_bounce.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤22：高换手率选股策略
-log "[步骤22/33] 开始执行 高换手率选股策略 (select_high_exchange.py)..."
-if ${VENV_PYTHON} select_high_exchange.py >> "${LOG_DIR}/select_high_exchange_${DATE}.log" 2>&1; then
-    log "[步骤22/33] ✅ 高换手率选股策略 (select_high_exchange.py) 执行成功"
-else
-    log "[步骤22/33] ❌ 高换手率选股策略 (select_high_exchange.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤23：波浪理论 2浪末/3浪初 选股（扫描市值100~1000亿、成交额≥5亿的中盘股）
-log "[步骤23/33] 开始执行 波浪理论2浪末/3浪初选股 (select_wave23_scanner.py)..."
-if ${VENV_PYTHON} select_wave23_scanner.py db >> "${LOG_DIR}/select_wave23_scanner_${DATE}.log" 2>&1; then
-    log "[步骤23/33] ✅ 波浪理论2浪末/3浪初选股 (select_wave23_scanner.py) 执行成功"
-else
-    log "[步骤23/33] ❌ 波浪理论2浪末/3浪初选股 (select_wave23_scanner.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤24：30日均线斜率选股（近40日两段MA30斜率均在0~0.1 + 近3日至少一日涨幅>5%）
-log "[步骤24/33] 开始执行 30日均线斜率选股 (select_ma30_xielv.py)..."
-if ${VENV_PYTHON} select_ma30_xielv.py >> "${LOG_DIR}/select_ma30_xielv_${DATE}.log" 2>&1; then
-    log "[步骤24/33] ✅ 30日均线斜率选股 (select_ma30_xielv.py) 执行成功"
-else
-    log "[步骤24/33] ❌ 30日均线斜率选股 (select_ma30_xielv.py) 执行失败，停止任务"
-    exit 1
-fi
-
-log "========== 第三批任务：选股结果回测回填 =========="
-
-# 步骤24：选股结果回测回填
-log "[步骤25/33] 开始执行 选股结果回测回填 (backtest_strategy_results.py)..."
-if ${VENV_PYTHON} backtest_strategy_results.py >> "${LOG_DIR}/backtest_strategy_results_${DATE}.log" 2>&1; then
-    log "[步骤25/33] ✅ 选股结果回测回填 (backtest_strategy_results.py) 执行成功"
-else
-    log "[步骤25/33] ❌ 选股结果回测回填 (backtest_strategy_results.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤25：策略结果分析统计
-log "[步骤26/33] 开始执行 策略结果分析统计 (calc_strategy_result_analysis.py)..."
-if ${VENV_PYTHON} calc_strategy_result_analysis.py >> "${LOG_DIR}/calc_strategy_result_analysis_${DATE}.log" 2>&1; then
-    log "[步骤26/33] ✅ 策略结果分析统计 (calc_strategy_result_analysis.py) 执行成功"
-else
-    log "[步骤26/33] ❌ 策略结果分析统计 (calc_strategy_result_analysis.py) 执行失败，停止任务"
-    exit 1
-fi
-
-log "========== 第四批任务：报告生成 =========="
-
-# 步骤26：大盘指标体系
-log "[步骤27/33] 开始执行 大盘指标体系 (report_market_overview_metricx.py)..."
-if ${VENV_PYTHON} report_market_overview_metricx.py >> "${LOG_DIR}/report_market_overview_metricx_${DATE}.log" 2>&1; then
-    log "[步骤27/33] ✅ 大盘指标体系 (report_market_overview_metricx.py) 执行成功"
-else
-    log "[步骤27/33] ❌ 大盘指标体系 (report_market_overview_metricx.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤27：行业短线热度分析
-log "[步骤28/33] 开始执行 行业短线热度分析 (report_industry_heat.py)..."
-if ${VENV_PYTHON} report_industry_heat.py >> "${LOG_DIR}/report_industry_heat_${DATE}.log" 2>&1; then
-    log "[步骤28/33] ✅ 行业短线热度分析 (report_industry_heat.py) 执行成功"
-else
-    log "[步骤28/33] ❌ 行业短线热度分析 (report_industry_heat.py) 执行失败，停止任务"
-    exit 1
-fi
-
-log "========== 第五批任务：任务与数据监控 =========="
-
-# 步骤28：股票监控预警扫描（读取监控规则，按最新交易日行情判断是否触发并写预警日志）
-log "[步骤29/33] 开始执行 股票监控预警扫描 (monitor_stock_metrix.py)..."
-if ${VENV_PYTHON} monitor_stock_metrix.py >> "${LOG_DIR}/monitor_stock_metrix_${DATE}.log" 2>&1; then
-    log "[步骤29/33] ✅ 股票监控预警扫描 (monitor_stock_metrix.py) 执行成功"
-else
-    log "[步骤29/33] ❌ 股票监控预警扫描 (monitor_stock_metrix.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤29：数据更新监控
-log "[步骤30/33] 开始执行 数据更新监控 (monitor_stock_data.py)..."
-if ${VENV_PYTHON} monitor_stock_data.py >> "${LOG_DIR}/monitor_stock_data_${DATE}.log" 2>&1; then
-    log "[步骤30/33] ✅ 数据更新监控 (monitor_stock_data.py) 执行成功"
-else
-    log "[步骤30/33] ❌ 数据更新监控 (monitor_stock_data.py) 执行失败，停止任务"
-    exit 1
-fi
-
-# 步骤30：任务运行监控
-log "[步骤31/33] 开始执行 任务运行监控 (monitor_run_daily_tasks.py)..."
-if ${VENV_PYTHON} monitor_run_daily_tasks.py >> "${LOG_DIR}/monitor_run_daily_tasks_${DATE}.log" 2>&1; then
-    log "[步骤31/33] ✅ 任务运行监控 (monitor_run_daily_tasks.py) 执行成功"
-else
-    log "[步骤31/33] ❌ 任务运行监控 (monitor_run_daily_tasks.py) 执行失败，停止任务"
-    exit 1
-fi
-
-log "========== 第六批任务：指数成分股涨跌统计 =========="
-
-# 步骤32：核心宽基指数成分股涨跌统计（写入 index_breadth_daily_t）
-log "[步骤32/33] 开始执行 指数成分股涨跌统计 (update_index_breadth.py)..."
+# 步骤18：核心宽基指数成分股涨跌统计（写入 index_breadth_daily_t）
+log "[步骤18/33] 开始执行 指数成分股涨跌统计 (update_index_breadth.py)..."
 if ${VENV_PYTHON} update_index_breadth.py >> "${LOG_DIR}/update_index_breadth_${DATE}.log" 2>&1; then
     log "[步骤32/33] ✅ 指数成分股涨跌统计 (update_index_breadth.py) 执行成功"
 else
@@ -337,12 +200,149 @@ else
     exit 1
 fi
 
+log "========== 第二批任务：选股策略 =========="
+
+# 步骤19：近120日区间突破策略
+log "[步骤19/33] 开始执行 近120日区间突破策略 (select_newhigh_in_120d.py)..."
+if ${VENV_PYTHON} select_newhigh_in_120d.py >> "${LOG_DIR}/select_newhigh_in_120d_${DATE}.log" 2>&1; then
+    log "[步骤19/33] ✅ 近120日区间突破策略 (select_newhigh_in_120d.py) 执行成功"
+else
+    log "[步骤19/33] ❌ 近120日区间突破策略 (select_newhigh_in_120d.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤20：当日涨停股票策略
+log "[步骤20/33] 开始执行 当日涨停股票策略 (select_limitup_1d.py)..."
+if ${VENV_PYTHON} select_limitup_1d.py >> "${LOG_DIR}/select_limitup_1d_${DATE}.log" 2>&1; then
+    log "[步骤20/33] ✅ 当日涨停股票策略 (select_limitup_1d.py) 执行成功"
+else
+    log "[步骤20/33] ❌ 当日涨停股票策略 (select_limitup_1d.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤21：二浪日线选股策略
+log "[步骤21/33] 开始执行 二浪日线选股策略 (select_2wave_daily.py)..."
+if ${VENV_PYTHON} select_2wave_daily.py >> "${LOG_DIR}/select_2wave_daily_${DATE}.log" 2>&1; then
+    log "[步骤21/33] ✅ 二浪日线选股策略 (select_2wave_daily.py) 执行成功"
+else
+    log "[步骤21/33] ❌ 二浪日线选股策略 (select_2wave_daily.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤22：底部反弹选股策略
+log "[步骤22/33] 开始执行 底部反弹选股策略 (select_bottom_bounce.py)..."
+if ${VENV_PYTHON} select_bottom_bounce.py >> "${LOG_DIR}/select_bottom_bounce_${DATE}.log" 2>&1; then
+    log "[步骤22/33] ✅ 底部反弹选股策略 (select_bottom_bounce.py) 执行成功"
+else
+    log "[步骤22/33] ❌ 底部反弹选股策略 (select_bottom_bounce.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤23：高换手率选股策略
+log "[步骤23/33] 开始执行 高换手率选股策略 (select_high_exchange.py)..."
+if ${VENV_PYTHON} select_high_exchange.py >> "${LOG_DIR}/select_high_exchange_${DATE}.log" 2>&1; then
+    log "[步骤23/33] ✅ 高换手率选股策略 (select_high_exchange.py) 执行成功"
+else
+    log "[步骤23/33] ❌ 高换手率选股策略 (select_high_exchange.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤24：波浪理论 2浪末/3浪初 选股（扫描市值100~1000亿、成交额≥5亿的中盘股）
+log "[步骤24/33] 开始执行 波浪理论2浪末/3浪初选股 (select_wave23_scanner.py)..."
+if ${VENV_PYTHON} select_wave23_scanner.py db >> "${LOG_DIR}/select_wave23_scanner_${DATE}.log" 2>&1; then
+    log "[步骤24/33] ✅ 波浪理论2浪末/3浪初选股 (select_wave23_scanner.py) 执行成功"
+else
+    log "[步骤24/33] ❌ 波浪理论2浪末/3浪初选股 (select_wave23_scanner.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤25：30日均线斜率选股（近40日两段MA30斜率均在0~0.1 + 近3日至少一日涨幅>5%）
+log "[步骤25/33] 开始执行 30日均线斜率选股 (select_ma30_xielv.py)..."
+if ${VENV_PYTHON} select_ma30_xielv.py >> "${LOG_DIR}/select_ma30_xielv_${DATE}.log" 2>&1; then
+    log "[步骤25/33] ✅ 30日均线斜率选股 (select_ma30_xielv.py) 执行成功"   
+else
+    log "[步骤25/33] ❌ 30日均线斜率选股 (select_ma30_xielv.py) 执行失败，停止任务"
+    exit 1
+fi
+
+log "========== 第三批任务：选股结果回测回填 =========="
+
+# 步骤26：选股结果回测回填
+log "[步骤26/33] 开始执行 选股结果回测回填 (backtest_strategy_results.py)..."
+if ${VENV_PYTHON} backtest_strategy_results.py >> "${LOG_DIR}/backtest_strategy_results_${DATE}.log" 2>&1; then
+    log "[步骤26/33] ✅ 选股结果回测回填 (backtest_strategy_results.py) 执行成功"
+else
+    log "[步骤26/33] ❌ 选股结果回测回填 (backtest_strategy_results.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤27：策略结果分析统计
+log "[步骤27/33] 开始执行 策略结果分析统计 (calc_strategy_result_analysis.py)..."
+if ${VENV_PYTHON} calc_strategy_result_analysis.py >> "${LOG_DIR}/calc_strategy_result_analysis_${DATE}.log" 2>&1; then
+    log "[步骤27/33] ✅ 策略结果分析统计 (calc_strategy_result_analysis.py) 执行成功"
+else
+    log "[步骤27/33] ❌ 策略结果分析统计 (calc_strategy_result_analysis.py) 执行失败，停止任务"
+    exit 1
+fi
+
+log "========== 第四批任务：报告生成 =========="
+
+# 步骤28：大盘指标体系
+log "[步骤28/33] 开始执行 大盘指标体系 (report_market_overview_metricx.py)..."
+if ${VENV_PYTHON} report_market_overview_metricx.py >> "${LOG_DIR}/report_market_overview_metricx_${DATE}.log" 2>&1; then
+    log "[步骤28/33] ✅ 大盘指标体系 (report_market_overview_metricx.py) 执行成功"
+else
+    log "[步骤28/33] ❌ 大盘指标体系 (report_market_overview_metricx.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤29：行业短线热度分析
+log "[步骤29/33] 开始执行 行业短线热度分析 (report_industry_heat.py)..."
+if ${VENV_PYTHON} report_industry_heat.py >> "${LOG_DIR}/report_industry_heat_${DATE}.log" 2>&1; then
+    log "[步骤29/33] ✅ 行业短线热度分析 (report_industry_heat.py) 执行成功"
+else
+    log "[步骤29/33] ❌ 行业短线热度分析 (report_industry_heat.py) 执行失败，停止任务"
+    exit 1
+fi
+
+log "========== 第五批任务：任务与数据监控 =========="
+
+# 步骤29：股票监控预警扫描（读取监控规则，按最新交易日行情判断是否触发并写预警日志）
+log "[步骤30/33] 开始执行 股票监控预警扫描 (monitor_stock_metrix.py)..."
+if ${VENV_PYTHON} monitor_stock_metrix.py >> "${LOG_DIR}/monitor_stock_metrix_${DATE}.log" 2>&1; then
+    log "[步骤30/33] ✅ 股票监控预警扫描 (monitor_stock_metrix.py) 执行成功"
+else
+    log "[步骤30/33] ❌ 股票监控预警扫描 (monitor_stock_metrix.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤31：数据更新监控
+log "[步骤31/33] 开始执行 数据更新监控 (monitor_stock_data.py)..."
+if ${VENV_PYTHON} monitor_stock_data.py >> "${LOG_DIR}/monitor_stock_data_${DATE}.log" 2>&1; then
+    log "[步骤31/33] ✅ 数据更新监控 (monitor_stock_data.py) 执行成功"
+else
+    log "[步骤31/33] ❌ 数据更新监控 (monitor_stock_data.py) 执行失败，停止任务"
+    exit 1
+fi
+
+# 步骤32：任务运行监控
+log "[步骤32/33] 开始执行 任务运行监控 (monitor_run_daily_tasks.py)..."
+if ${VENV_PYTHON} monitor_run_daily_tasks.py >> "${LOG_DIR}/monitor_run_daily_tasks_${DATE}.log" 2>&1; then
+    log "[步骤32/33] ✅ 任务运行监控 (monitor_run_daily_tasks.py) 执行成功"
+else
+    log "[步骤32/33] ❌ 任务运行监控 (monitor_run_daily_tasks.py) 执行失败，停止任务"
+    exit 1
+fi
+
+log "========== 第六批任务：删除历史分析报告 =========="
+
+
 # 步骤33：删除历史分析报告
 log "[步骤33/33] 开始执行 删除历史分析报告 (delete_stock_analysis_report_3d.py)..."
 if ${VENV_PYTHON} delete_stock_analysis_report_3d.py >> "${LOG_DIR}/delete_stock_analysis_report_3d_${DATE}.log" 2>&1; then
-    log "[步骤33/33] ✅ 指数成分股涨跌统计 (delete_stock_analysis_report_3d.py) 执行成功"
+    log "[步骤33/33] ✅ 删除历史分析报告 (delete_stock_analysis_report_3d.py) 执行成功"
 else
-    log "[步骤33/33] ❌ 指数成分股涨跌统计 (delete_stock_analysis_report_3d.py) 执行失败，停止任务"
+    log "[步骤33/33] ❌ 删除历史分析报告 (delete_stock_analysis_report_3d.py) 执行失败，停止任务"
     exit 1
 fi
 
