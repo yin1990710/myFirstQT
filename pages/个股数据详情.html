@@ -125,6 +125,8 @@
                     padding: 2px 8px; border-radius: 4px; cursor: pointer; line-height: 18px; }
   .kline-modal-sr:hover { background: #243141; color: #fff; }
   .kline-modal-sr.added { color: #34c759; }
+  /* 该股票有生效中的监控规则时，【+监控】按钮显示黄色边框 */
+  #monitorAlertBtn.mon-active { border-color: #eab308; color: #eab308; }
   /* 叠加指数 MA5 按钮 */
   .kline-idx-btn { font-size: 11px; padding: 2px 6px; }
   .kline-idx-btn.active { background: #243141; border-color: #4b5a6d; color: #fff;
@@ -542,6 +544,7 @@ function _openKline(code, name){
   klineModalBody.innerHTML = '<div class="kline-loading">加载K线…</div>';
   klineModal.style.display = 'flex';
   _updateNavBtns();
+  refreshMonitorBtn();
   loadKline(code);
 }
 
@@ -569,9 +572,24 @@ klinePrevBtn.addEventListener('click', () => stepKline(-1));
 klineNextBtn.addEventListener('click', () => stepKline(1));
 
 // 【监控预警】按钮：对当前浮层股票配置预警规则
+// 刷新【+监控】按钮：该股票存在生效中的监控规则时，按钮显示黄色边框
+function refreshMonitorBtn(){
+  const btn = document.getElementById('monitorAlertBtn');
+  if (!btn || !_klineModalCode) return;
+  const code = _klineModalCode;
+  fetch('/api/monitor/rules?ts_code=' + encodeURIComponent(code))
+    .then(r => r.json())
+    .then(d => {
+      if (_klineModalCode !== code) return;
+      const rules = (d && d.rules) || [];
+      const active = rules.some(r => Number(r.is_valid) === 1);
+      btn.classList.toggle('mon-active', active);
+    })
+    .catch(() => {});
+}
 document.getElementById('monitorAlertBtn').addEventListener('click', function () {
   if (!_klineModalCode || !window.MonitorAlert) return;
-  MonitorAlert.open({ ts_code: _klineModalCode, stock_name: _klineModalName });
+  MonitorAlert.open({ ts_code: _klineModalCode, stock_name: _klineModalName, onSaved: refreshMonitorBtn });
 });
 
 // 【+测斜率】按钮：打开均线斜率测量卡片

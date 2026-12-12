@@ -98,6 +98,8 @@ def build_steps():
              lambda c: ["--start", c.start_short, "--end", c.end], bucket="short"),
         Step("update_index_breadth.py", "核心宽基成分股涨跌统计",
              lambda c: [c.breadth_days], "参数为最近 N 个交易日", bucket="short"),
+        Step("update_stock_vol_price_feature.py", "个股量价趋势特征（放量/上涨）",
+             lambda c: ["--start", c.start_short, "--end", c.end], bucket="short"),
 
         # ── 处理组：数据处理脚本（取最新数据，无区间参数）──────────────────
         Step("report_market_overview_metricx.py", "大盘概览指标报表",

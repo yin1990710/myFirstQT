@@ -294,6 +294,7 @@
     if (window.AddToPool) AddToPool.reset();
     applyNav(opts.nav);
     markIndexButtons();
+    refreshMonitorBtn();
     var bollBtnEl = q('[data-boll-toggle]');
     if (bollBtnEl) bollBtnEl.classList.remove('active');   // 新图表默认不显示BOLL
     var stgBtnEl = q('[data-strategy-toggle]');
@@ -653,12 +654,27 @@
     };
     document.head.appendChild(s);
   }
+  // 刷新【+监控】按钮：该股票存在生效中的监控规则时，按钮显示黄色边框
+  function refreshMonitorBtn() {
+    var btn = document.getElementById('monitorAlertBtn');
+    if (!btn || !state.code) return;
+    var code = state.code;
+    fetch('/api/monitor/rules?ts_code=' + encodeURIComponent(code))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (state.code !== code) return;   // 期间已切换到其他股票则丢弃
+        var rules = (d && d.rules) || [];
+        var active = rules.some(function (r) { return Number(r.is_valid) === 1; });
+        btn.classList.toggle('mon-active', active);
+      })
+      .catch(function () {});
+  }
   function openMonitorAlert() {
     var code = state.code, name = state.name;
     if (!code) return;
     withMonitorAlert(function () {
       if (window.MonitorAlert) {
-        MonitorAlert.open({ ts_code: code, stock_name: name });
+        MonitorAlert.open({ ts_code: code, stock_name: name, onSaved: refreshMonitorBtn });
       }
     });
   }

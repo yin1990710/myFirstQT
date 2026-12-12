@@ -966,6 +966,24 @@ CREATE TABLE `user_stock_trade_t` (
   KEY `idx_code_date_type` (`ts_code`,`trade_date`,`trade_type`)
 ) ENGINE=InnoDB AUTO_INCREMENT=44 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户股票买卖记录';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `stock_vol_price_feature_t`
+--
+
+DROP TABLE IF EXISTS `stock_vol_price_feature_t`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `stock_vol_price_feature_t` (
+  `ts_code` varchar(20) NOT NULL COMMENT '股票代码',
+  `trade_date` varchar(8) NOT NULL COMMENT '交易日 YYYYMMDD',
+  `is_volume_surge` tinyint NOT NULL DEFAULT 0 COMMENT '是否放量：当日成交额>前10个交易日平均成交额*1.5 为1否则0',
+  `is_up` tinyint NOT NULL DEFAULT 0 COMMENT '是否上涨：当日收盘价>开盘价 为1否则0',
+  `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '数据更新时间',
+  PRIMARY KEY (`ts_code`,`trade_date`),
+  KEY `idx_trade_date` (`trade_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='个股量价趋势特征日表';
+/*!40101 SET character_set_client = @saved_cs_client */;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

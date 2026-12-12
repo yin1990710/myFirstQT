@@ -76,6 +76,15 @@
   .confirm-actions button:hover { background: #f2f4f7; }
   .confirm-actions button.danger { background: #d93025; border-color: #d93025; color: #fff; }
   .confirm-actions button.danger:hover { background: #b7271d; }
+  /* 监控信息：超过7天的预警默认折叠，点击展开行查看 */
+  #logBody tr.old-row { display: none; }
+  #logBody.expanded tr.old-row { display: table-row; }
+  #logBody tr.log-toggle-row td { text-align: center; color: #2b6cb0; cursor: pointer; background: #f7fafc; font-size: 13px; }
+  #logBody tr.log-toggle-row td:hover { text-decoration: underline; }
+  /* 监控规则分页 */
+  .pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 12px; font-size: 13px; }
+  .pager button { padding: 4px 14px; border: 1px solid #cbd5e0; background: #fff; border-radius: 4px; cursor: pointer; }
+  .pager button:disabled { opacity: .4; cursor: default; }
 </style>
 </head>
 <body>
@@ -157,6 +166,11 @@
       <tr><td colspan="8" class="empty">加载中…</td></tr>
     </tbody>
   </table>
+  <div class="pager" id="rulePager" style="display:none">
+    <button type="button" id="rulePrev">上一页</button>
+    <span id="rulePageInfo"></span>
+    <button type="button" id="ruleNext">下一页</button>
+  </div>
 </div>
 
 <!-- 删除规则确认弹框 -->
@@ -210,8 +224,21 @@ function loadLogs() {
         body.innerHTML = '<tr><td colspan="8" class="empty">有效期内的监控规则暂无预警信息</td></tr>';
         return;
       }
-      body.innerHTML = _logs.map(function (x, i) {
-        return '<tr class="data-row" data-code="' + esc(x.ts_code) + '" data-name="' + esc(x.stock_name) + '">' +
+      // 最近7天（含今天）直接展示；超过7天的折叠，点击底部展开行查看
+      var cutoff = new Date();
+      cutoff.setHours(0, 0, 0, 0);
+      cutoff.setDate(cutoff.getDate() - 6);
+      body.classList.remove('expanded');
+      var olderCount = 0;
+      var html = _logs.map(function (x, i) {
+        var s = String(x.trade_date || '').replace(/\D/g, '').slice(0, 8);
+        var old = false;
+        if (s.length === 8) {
+          var dt = new Date(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8));
+          old = dt < cutoff;
+        }
+        if (old) olderCount++;
+        return '<tr class="data-row' + (old ? ' old-row' : '') + '" data-code="' + esc(x.ts_code) + '" data-name="' + esc(x.stock_name) + '">' +
                '<td class="center">' + (i + 1) + '</td>' +
                '<td>' + esc(x.ts_code.split('.')[0]) + '</td>' +
                '<td>' + esc(x.stock_name) + '</td>' +
@@ -222,6 +249,10 @@ function loadLogs() {
                '<td class="center">' + esc(x.create_time) + '</td>' +
                '</tr>';
       }).join('');
+      if (olderCount) {
+        html += '<tr class="log-toggle-row"><td colspan="8">展开更早的 ' + olderCount + ' 条预警 ▾</td></tr>';
+      }
+      body.innerHTML = html;
     })
     .catch(function (e) {
       body.innerHTML = '<tr><td colspan="8" class="empty">' + esc(e.message || '加载失败') + '</td></tr>';
@@ -229,6 +260,16 @@ function loadLogs() {
 }
 
 document.getElementById('logBody').addEventListener('click', function (e) {
+  // 展开/收起更早的预警
+  var toggleTr = e.target.closest('tr.log-toggle-row');
+  if (toggleTr) {
+    var lb = document.getElementById('logBody');
+    lb.classList.toggle('expanded');
+    var n = lb.querySelectorAll('tr.old-row').length;
+    toggleTr.querySelector('td').textContent = lb.classList.contains('expanded')
+      ? '收起更早的 ' + n + ' 条预警 ▴' : '展开更早的 ' + n + ' 条预警 ▾';
+    return;
+  }
   var tr = e.target.closest('tr.data-row');
   if (!tr) return;
   // 统一使用共享 K 线浮层组件，与其它页面样式/功能一致
@@ -254,6 +295,48 @@ document.getElementById('logBody').addEventListener('click', function (e) {
 });
 
 // ---------------- 监控规则 ----------------
+let _rulePage = 1;
+const RULE_PAGE_SIZE = 30;
+
+function renderRules() {
+  var body = document.getElementById('ruleBody');
+  document.getElementById('ruleCount').textContent = '共 ' + _rules.length + ' 条规则';
+  if (!_rules.length) {
+    body.innerHTML = '<tr><td colspan="8" class="empty">暂无监控规则，请在K线页面点击【监控预警】新增</td></tr>';
+    document.getElementById('rulePager').style.display = 'none';
+    return;
+  }
+  var total = _rules.length;
+  var pages = Math.max(1, Math.ceil(total / RULE_PAGE_SIZE));
+  if (_rulePage > pages) _rulePage = pages;
+  if (_rulePage < 1) _rulePage = 1;
+  var start = (_rulePage - 1) * RULE_PAGE_SIZE;
+  var pageRows = _rules.slice(start, start + RULE_PAGE_SIZE);
+  body.innerHTML = pageRows.map(function (x, i) {
+    var status = x.is_valid ? '<span class="tag-ok">生效中</span>' : '<span class="tag-muted">未生效/已过期</span>';
+    return '<tr class="rule-row" data-id="' + x.id + '">' +
+           '<td class="center">' + (start + i + 1) + '</td>' +
+           '<td>' + esc(x.ts_code.split('.')[0]) + '</td>' +
+           '<td>' + esc(x.stock_name) + '</td>' +
+           '<td>' + esc(x.rule_content) + '</td>' +
+           '<td class="center">' + esc(x.start_date) + ' ~ ' + esc(x.end_date) + '</td>' +
+           '<td class="center">' + status + '</td>' +
+           '<td class="center">' + esc(x.create_time) + '</td>' +
+           '<td class="center"><button type="button" class="op-btn op-edit" data-act="edit" data-id="' + x.id + '">编辑</button>' +
+           '<button type="button" class="op-btn op-del" data-act="del" data-id="' + x.id + '">删除</button></td>' +
+           '</tr>';
+  }).join('');
+  var pager = document.getElementById('rulePager');
+  if (total > RULE_PAGE_SIZE) {
+    pager.style.display = 'flex';
+    document.getElementById('rulePageInfo').textContent = '第 ' + _rulePage + ' / ' + pages + ' 页';
+    document.getElementById('rulePrev').disabled = _rulePage <= 1;
+    document.getElementById('ruleNext').disabled = _rulePage >= pages;
+  } else {
+    pager.style.display = 'none';
+  }
+}
+
 function loadRules() {
   var body = document.getElementById('ruleBody');
   body.innerHTML = '<tr><td colspan="8" class="empty">加载中…</td></tr>';
@@ -262,30 +345,20 @@ function loadRules() {
     .then(function (d) {
       if (!d.ok) throw new Error(d.error || '加载失败');
       _rules = d.rules || [];
-      document.getElementById('ruleCount').textContent = '共 ' + _rules.length + ' 条规则';
-      if (!_rules.length) {
-        body.innerHTML = '<tr><td colspan="8" class="empty">暂无监控规则，请在K线页面点击【监控预警】新增</td></tr>';
-        return;
-      }
-      body.innerHTML = _rules.map(function (x, i) {
-        var status = x.is_valid ? '<span class="tag-ok">生效中</span>' : '<span class="tag-muted">未生效/已过期</span>';
-        return '<tr class="rule-row" data-id="' + x.id + '">' +
-               '<td class="center">' + (i + 1) + '</td>' +
-               '<td>' + esc(x.ts_code.split('.')[0]) + '</td>' +
-               '<td>' + esc(x.stock_name) + '</td>' +
-               '<td>' + esc(x.rule_content) + '</td>' +
-               '<td class="center">' + esc(x.start_date) + ' ~ ' + esc(x.end_date) + '</td>' +
-               '<td class="center">' + status + '</td>' +
-               '<td class="center">' + esc(x.create_time) + '</td>' +
-               '<td class="center"><button type="button" class="op-btn op-edit" data-act="edit" data-id="' + x.id + '">编辑</button>' +
-               '<button type="button" class="op-btn op-del" data-act="del" data-id="' + x.id + '">删除</button></td>' +
-               '</tr>';
-      }).join('');
+      _rulePage = 1;
+      renderRules();
     })
     .catch(function (e) {
       body.innerHTML = '<tr><td colspan="8" class="empty">' + esc(e.message || '加载失败') + '</td></tr>';
     });
 }
+
+document.getElementById('rulePrev').addEventListener('click', function () {
+  if (_rulePage > 1) { _rulePage--; renderRules(); }
+});
+document.getElementById('ruleNext').addEventListener('click', function () {
+  _rulePage++; renderRules();
+});
 
 // 页面中央浮层确认框（替代原生 confirm）
 function confirmDialog(message, title, okText) {
